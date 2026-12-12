@@ -22,13 +22,13 @@ void main() {
     });
   });
 
-  group('Top 50 languages & system fallback', () {
-    test('contains 50 distinct languages supported by Material & Cupertino delegates', () {
-      expect(kTop50Languages.length, 50);
-      final codes = kTop50Languages.map((e) => e.code).toSet();
-      expect(codes.length, 50);
+  group('Top 100 languages & system fallback', () {
+    test('contains 100 distinct languages supported by Material & Cupertino delegates', () {
+      expect(kTop100Languages.length, 100);
+      final codes = kTop100Languages.map((e) => e.code).toSet();
+      expect(codes.length, 100);
 
-      for (final option in kTop50Languages) {
+      for (final option in kTop100Languages) {
         expect(
           GlobalMaterialLocalizations.delegate.isSupported(option.locale),
           isTrue,

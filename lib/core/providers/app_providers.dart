@@ -71,11 +71,69 @@ class AppPreferences {
   }
 }
 
+final initialAppPreferencesProvider = Provider<AppPreferences?>((ref) => null);
+
+/// Reads persisted preferences from [CredentialVault] before `runApp` so
+/// theme, locale, and app lock state are active on the very first frame.
+Future<AppPreferences> loadPersistedAppPreferences(
+  CredentialVault vault,
+) async {
+  var prefs = const AppPreferences();
+  try {
+    final savedTheme = await vault.readAppPref('theme_preset');
+    final savedLocale = await vault.readAppPref('locale_code');
+    final savedAutoPlay = await vault.readAppPref('auto_play_next');
+    final savedCurtain = await vault.readAppPref('privacy_curtain_enabled');
+    final savedSecure = await vault.readAppPref('secure_screen_enabled');
+    final savedAppLock = await vault.readAppPref('app_lock_enabled');
+    final savedBiometric = await vault.readAppPref('biometric_enabled');
+    final hasPin = await vault.hasPin();
+
+    AppThemePreset? parsedTheme;
+    if (savedTheme != null) {
+      parsedTheme = AppThemePreset.values
+          .where((t) => t.name == savedTheme)
+          .firstOrNull;
+    }
+
+    final appLockEnabled =
+        hasPin && (savedAppLock == null || savedAppLock == 'true');
+
+    prefs = prefs.copyWith(
+      themePreset: parsedTheme ?? prefs.themePreset,
+      localeCode: (savedLocale != null && savedLocale.isNotEmpty)
+          ? savedLocale
+          : prefs.localeCode,
+      autoPlayNext: savedAutoPlay != null
+          ? savedAutoPlay == 'true'
+          : prefs.autoPlayNext,
+      privacyCurtainEnabled: savedCurtain != null
+          ? savedCurtain == 'true'
+          : prefs.privacyCurtainEnabled,
+      secureScreenEnabled: savedSecure != null
+          ? savedSecure == 'true'
+          : prefs.secureScreenEnabled,
+      appLockEnabled: appLockEnabled,
+      biometricEnabled: savedBiometric != null
+          ? savedBiometric == 'true'
+          : prefs.biometricEnabled,
+    );
+  } catch (_) {
+    // Safe no-op in headless widget tests without keystore channels.
+  }
+  return prefs;
+}
+
 class AppPreferencesNotifier extends Notifier<AppPreferences> {
   bool _hydrated = false;
 
   @override
   AppPreferences build() {
+    final initial = ref.read(initialAppPreferencesProvider);
+    if (initial != null) {
+      _hydrated = true;
+      return initial;
+    }
     if (!_hydrated) {
       _hydrated = true;
       unawaited(_hydratePersisted());
@@ -84,31 +142,10 @@ class AppPreferencesNotifier extends Notifier<AppPreferences> {
   }
 
   Future<void> _hydratePersisted() async {
-    try {
-      final vault = ref.read(credentialVaultProvider);
-      final savedTheme = await vault.readAppPref('theme_preset');
-      final savedLocale = await vault.readAppPref('locale_code');
-      final savedAutoPlay = await vault.readAppPref('auto_play_next');
-      if (savedAutoPlay != null) {
-        state = state.copyWith(autoPlayNext: savedAutoPlay == 'true');
-      }
-      AppThemePreset? parsedTheme;
-      if (savedTheme != null) {
-        parsedTheme = AppThemePreset.values
-            .where((t) => t.name == savedTheme)
-            .firstOrNull;
-      }
-      if (parsedTheme != null || (savedLocale != null && savedLocale.isNotEmpty)) {
-        state = state.copyWith(
-          themePreset: parsedTheme ?? state.themePreset,
-          localeCode: (savedLocale != null && savedLocale.isNotEmpty)
-              ? savedLocale
-              : state.localeCode,
-        );
-      }
-    } catch (_) {
-      // Safe no-op in headless widget tests without keystore channels.
-    }
+    final loaded = await loadPersistedAppPreferences(
+      ref.read(credentialVaultProvider),
+    );
+    state = loaded;
   }
 
   Future<void> _savePref(String key, String value) async {
@@ -123,19 +160,23 @@ class AppPreferencesNotifier extends Notifier<AppPreferences> {
 
   void setPrivacyCurtainEnabled(bool enabled) {
     state = state.copyWith(privacyCurtainEnabled: enabled);
+    unawaited(_savePref('privacy_curtain_enabled', enabled.toString()));
   }
 
   void setSecureScreenEnabled(bool enabled) {
     state = state.copyWith(secureScreenEnabled: enabled);
     ref.read(privacyGuardProvider).setSecureScreen(enabled);
+    unawaited(_savePref('secure_screen_enabled', enabled.toString()));
   }
 
   void setAppLockEnabled(bool enabled) {
     state = state.copyWith(appLockEnabled: enabled);
+    unawaited(_savePref('app_lock_enabled', enabled.toString()));
   }
 
   void setBiometricEnabled(bool enabled) {
     state = state.copyWith(biometricEnabled: enabled);
+    unawaited(_savePref('biometric_enabled', enabled.toString()));
   }
 
   void setThemePreset(AppThemePreset preset) {
@@ -159,9 +200,10 @@ class AppPreferencesNotifier extends Notifier<AppPreferences> {
 }
 
 /// Active navigation tab index (0 = Feed, 1 = Library, 2 = Settings).
+/// Defaults to Library (1) so launching the app never auto-plays audio/video.
 class NavigationTabNotifier extends Notifier<int> {
   @override
-  int build() => 0;
+  int build() => 1;
 
   void selectTab(int index) {
     state = index;

@@ -22,8 +22,8 @@ class LanguageOption {
   final String chineseName;
 }
 
-/// Top 50 country/region languages supported across Material & Cupertino widgets.
-const List<LanguageOption> kTop50Languages = [
+/// Top 100 country/region languages supported across Material & Cupertino widgets.
+const List<LanguageOption> kTop100Languages = [
   LanguageOption(
     code: 'zh_CN',
     locale: Locale('zh', 'CN'),
@@ -374,6 +374,356 @@ const List<LanguageOption> kTop50Languages = [
     englishName: 'Kazakh (Kazakhstan)',
     chineseName: '哈萨克语',
   ),
+  LanguageOption(
+    code: 'af_ZA',
+    locale: Locale('af', 'ZA'),
+    nativeName: 'Afrikaans',
+    englishName: 'Afrikaans (South Africa)',
+    chineseName: '南非荷兰语',
+  ),
+  LanguageOption(
+    code: 'am_ET',
+    locale: Locale('am', 'ET'),
+    nativeName: 'አማርኛ',
+    englishName: 'Amharic (Ethiopia)',
+    chineseName: '阿姆哈拉语',
+  ),
+  LanguageOption(
+    code: 'as_IN',
+    locale: Locale('as', 'IN'),
+    nativeName: 'অসমীয়া',
+    englishName: 'Assamese (India)',
+    chineseName: '阿萨姆语',
+  ),
+  LanguageOption(
+    code: 'az_AZ',
+    locale: Locale('az', 'AZ'),
+    nativeName: 'Azərbaycan dili',
+    englishName: 'Azerbaijani (Azerbaijan)',
+    chineseName: '阿塞拜疆语',
+  ),
+  LanguageOption(
+    code: 'be_BY',
+    locale: Locale('be', 'BY'),
+    nativeName: 'Беларуская',
+    englishName: 'Belarusian (Belarus)',
+    chineseName: '白俄罗斯语',
+  ),
+  LanguageOption(
+    code: 'bo_CN',
+    locale: Locale('bo', 'CN'),
+    nativeName: 'བོད་སྐད།',
+    englishName: 'Tibetan (China)',
+    chineseName: '藏语',
+  ),
+  LanguageOption(
+    code: 'bs_BA',
+    locale: Locale('bs', 'BA'),
+    nativeName: 'Bosanski',
+    englishName: 'Bosnian (Bosnia and Herzegovina)',
+    chineseName: '波斯尼亚语',
+  ),
+  LanguageOption(
+    code: 'cy_GB',
+    locale: Locale('cy', 'GB'),
+    nativeName: 'Cymraeg',
+    englishName: 'Welsh (United Kingdom)',
+    chineseName: '威尔士语',
+  ),
+  LanguageOption(
+    code: 'et_EE',
+    locale: Locale('et', 'EE'),
+    nativeName: 'Eesti',
+    englishName: 'Estonian (Estonia)',
+    chineseName: '爱沙尼亚语',
+  ),
+  LanguageOption(
+    code: 'eu_ES',
+    locale: Locale('eu', 'ES'),
+    nativeName: 'Euskara',
+    englishName: 'Basque (Spain)',
+    chineseName: '巴斯克语',
+  ),
+  LanguageOption(
+    code: 'ga_IE',
+    locale: Locale('ga', 'IE'),
+    nativeName: 'Gaeilge',
+    englishName: 'Irish (Ireland)',
+    chineseName: '爱尔兰语',
+  ),
+  LanguageOption(
+    code: 'gl_ES',
+    locale: Locale('gl', 'ES'),
+    nativeName: 'Galego',
+    englishName: 'Galician (Spain)',
+    chineseName: '加利西亚语',
+  ),
+  LanguageOption(
+    code: 'gsw_CH',
+    locale: Locale('gsw', 'CH'),
+    nativeName: 'Schwiizertüütsch',
+    englishName: 'Swiss German (Switzerland)',
+    chineseName: '瑞士德语',
+  ),
+  LanguageOption(
+    code: 'gu_IN',
+    locale: Locale('gu', 'IN'),
+    nativeName: 'ગુજરાતી',
+    englishName: 'Gujarati (India)',
+    chineseName: '古吉拉特语',
+  ),
+  LanguageOption(
+    code: 'hy_AM',
+    locale: Locale('hy', 'AM'),
+    nativeName: 'Հայերեն',
+    englishName: 'Armenian (Armenia)',
+    chineseName: '亚美尼亚语',
+  ),
+  LanguageOption(
+    code: 'is_IS',
+    locale: Locale('is', 'IS'),
+    nativeName: 'Íslenska',
+    englishName: 'Icelandic (Iceland)',
+    chineseName: '冰岛语',
+  ),
+  LanguageOption(
+    code: 'ka_GE',
+    locale: Locale('ka', 'GE'),
+    nativeName: 'ქართული',
+    englishName: 'Georgian (Georgia)',
+    chineseName: '格鲁吉亚语',
+  ),
+  LanguageOption(
+    code: 'km_KH',
+    locale: Locale('km', 'KH'),
+    nativeName: 'ខ្មែរ',
+    englishName: 'Khmer (Cambodia)',
+    chineseName: '高棉语',
+  ),
+  LanguageOption(
+    code: 'kn_IN',
+    locale: Locale('kn', 'IN'),
+    nativeName: 'ಕನ್ನಡ',
+    englishName: 'Kannada (India)',
+    chineseName: '卡纳达语',
+  ),
+  LanguageOption(
+    code: 'ky_KG',
+    locale: Locale('ky', 'KG'),
+    nativeName: 'Кыргызча',
+    englishName: 'Kyrgyz (Kyrgyzstan)',
+    chineseName: '吉尔吉斯语',
+  ),
+  LanguageOption(
+    code: 'lo_LA',
+    locale: Locale('lo', 'LA'),
+    nativeName: 'ລາວ',
+    englishName: 'Lao (Laos)',
+    chineseName: '老挝语',
+  ),
+  LanguageOption(
+    code: 'lt_LT',
+    locale: Locale('lt', 'LT'),
+    nativeName: 'Lietuvių',
+    englishName: 'Lithuanian (Lithuania)',
+    chineseName: '立陶宛语',
+  ),
+  LanguageOption(
+    code: 'lv_LV',
+    locale: Locale('lv', 'LV'),
+    nativeName: 'Latviešu',
+    englishName: 'Latvian (Latvia)',
+    chineseName: '拉脱维亚语',
+  ),
+  LanguageOption(
+    code: 'mk_MK',
+    locale: Locale('mk', 'MK'),
+    nativeName: 'Македонски',
+    englishName: 'Macedonian (North Macedonia)',
+    chineseName: '马其顿语',
+  ),
+  LanguageOption(
+    code: 'ml_IN',
+    locale: Locale('ml', 'IN'),
+    nativeName: 'മലയാളം',
+    englishName: 'Malayalam (India)',
+    chineseName: '马拉雅拉姆语',
+  ),
+  LanguageOption(
+    code: 'mn_MN',
+    locale: Locale('mn', 'MN'),
+    nativeName: 'Монгол',
+    englishName: 'Mongolian (Mongolia)',
+    chineseName: '蒙古语',
+  ),
+  LanguageOption(
+    code: 'my_MM',
+    locale: Locale('my', 'MM'),
+    nativeName: 'မြန်မာ',
+    englishName: 'Burmese (Myanmar)',
+    chineseName: '缅甸语',
+  ),
+  LanguageOption(
+    code: 'ne_NP',
+    locale: Locale('ne', 'NP'),
+    nativeName: 'नेपाली',
+    englishName: 'Nepali (Nepal)',
+    chineseName: '尼泊尔语',
+  ),
+  LanguageOption(
+    code: 'or_IN',
+    locale: Locale('or', 'IN'),
+    nativeName: 'ଓଡ଼ିଆ',
+    englishName: 'Odia (India)',
+    chineseName: '奥里亚语',
+  ),
+  LanguageOption(
+    code: 'es_CL',
+    locale: Locale('es', 'CL'),
+    nativeName: 'Español (Chile)',
+    englishName: 'Spanish (Chile)',
+    chineseName: '西班牙语 (智利)',
+  ),
+  LanguageOption(
+    code: 'si_LK',
+    locale: Locale('si', 'LK'),
+    nativeName: 'සිංහල',
+    englishName: 'Sinhala (Sri Lanka)',
+    chineseName: '僧伽罗语',
+  ),
+  LanguageOption(
+    code: 'sl_SI',
+    locale: Locale('sl', 'SI'),
+    nativeName: 'Slovenščina',
+    englishName: 'Slovenian (Slovenia)',
+    chineseName: '斯洛文尼亚语',
+  ),
+  LanguageOption(
+    code: 'sq_AL',
+    locale: Locale('sq', 'AL'),
+    nativeName: 'Shqip',
+    englishName: 'Albanian (Albania)',
+    chineseName: '阿尔巴尼亚语',
+  ),
+  LanguageOption(
+    code: 'ug_CN',
+    locale: Locale('ug', 'CN'),
+    nativeName: 'ئۇيغۇرچە',
+    englishName: 'Uyghur (China)',
+    chineseName: '维吾尔语',
+  ),
+  LanguageOption(
+    code: 'uz_UZ',
+    locale: Locale('uz', 'UZ'),
+    nativeName: 'Oʻzbekcha',
+    englishName: 'Uzbek (Uzbekistan)',
+    chineseName: '乌兹别克语',
+  ),
+  LanguageOption(
+    code: 'zu_ZA',
+    locale: Locale('zu', 'ZA'),
+    nativeName: 'isiZulu',
+    englishName: 'Zulu (South Africa)',
+    chineseName: '祖鲁语',
+  ),
+  LanguageOption(
+    code: 'tl_PH',
+    locale: Locale('tl', 'PH'),
+    nativeName: 'Tagalog',
+    englishName: 'Tagalog (Philippines)',
+    chineseName: '他加禄语',
+  ),
+  LanguageOption(
+    code: 'no_NO',
+    locale: Locale('no', 'NO'),
+    nativeName: 'Norsk',
+    englishName: 'Norwegian (Norway)',
+    chineseName: '挪威语 (通用)',
+  ),
+  LanguageOption(
+    code: 'en_AU',
+    locale: Locale('en', 'AU'),
+    nativeName: 'English (Australia)',
+    englishName: 'English (Australia)',
+    chineseName: '英语 (澳大利亚)',
+  ),
+  LanguageOption(
+    code: 'en_CA',
+    locale: Locale('en', 'CA'),
+    nativeName: 'English (Canada)',
+    englishName: 'English (Canada)',
+    chineseName: '英语 (加拿大)',
+  ),
+  LanguageOption(
+    code: 'en_IN',
+    locale: Locale('en', 'IN'),
+    nativeName: 'English (India)',
+    englishName: 'English (India)',
+    chineseName: '英语 (印度)',
+  ),
+  LanguageOption(
+    code: 'en_SG',
+    locale: Locale('en', 'SG'),
+    nativeName: 'English (Singapore)',
+    englishName: 'English (Singapore)',
+    chineseName: '英语 (新加坡)',
+  ),
+  LanguageOption(
+    code: 'fr_CA',
+    locale: Locale('fr', 'CA'),
+    nativeName: 'Français (Canada)',
+    englishName: 'French (Canada)',
+    chineseName: '法语 (加拿大)',
+  ),
+  LanguageOption(
+    code: 'fr_CH',
+    locale: Locale('fr', 'CH'),
+    nativeName: 'Français (Suisse)',
+    englishName: 'French (Switzerland)',
+    chineseName: '法语 (瑞士)',
+  ),
+  LanguageOption(
+    code: 'de_AT',
+    locale: Locale('de', 'AT'),
+    nativeName: 'Deutsch (Österreich)',
+    englishName: 'German (Austria)',
+    chineseName: '德语 (奥地利)',
+  ),
+  LanguageOption(
+    code: 'de_CH',
+    locale: Locale('de', 'CH'),
+    nativeName: 'Deutsch (Schweiz)',
+    englishName: 'German (Switzerland)',
+    chineseName: '德语 (瑞士)',
+  ),
+  LanguageOption(
+    code: 'es_AR',
+    locale: Locale('es', 'AR'),
+    nativeName: 'Español (Argentina)',
+    englishName: 'Spanish (Argentina)',
+    chineseName: '西班牙语 (阿根廷)',
+  ),
+  LanguageOption(
+    code: 'es_CO',
+    locale: Locale('es', 'CO'),
+    nativeName: 'Español (Colombia)',
+    englishName: 'Spanish (Colombia)',
+    chineseName: '西班牙语 (哥伦比亚)',
+  ),
+  LanguageOption(
+    code: 'ar_AE',
+    locale: Locale('ar', 'AE'),
+    nativeName: 'العربية (الإمارات)',
+    englishName: 'Arabic (UAE)',
+    chineseName: '阿拉伯语 (阿联酋)',
+  ),
+  LanguageOption(
+    code: 'nl_BE',
+    locale: Locale('nl', 'BE'),
+    nativeName: 'Nederlands (België)',
+    englishName: 'Dutch (Belgium)',
+    chineseName: '荷兰语 (比利时)',
+  ),
 ];
 
 /// Resolves a persisted preference `localeCode` (`'system'` or `'xx_YY'`) into
@@ -382,7 +732,7 @@ Locale? resolvePreferredLocale(String localeCode) {
   if (localeCode == 'system' || localeCode.isEmpty) {
     return null;
   }
-  final match = kTop50Languages.where((l) => l.code == localeCode).firstOrNull;
+  final match = kTop100Languages.where((l) => l.code == localeCode).firstOrNull;
   return match?.locale;
 }
 
@@ -436,7 +786,7 @@ class AppLocalizations {
   ];
 
   static final List<Locale> supportedLocales = [
-    for (final lang in kTop50Languages) lang.locale,
+    for (final lang in kTop100Languages) lang.locale,
   ];
 
   String get _bucket {
@@ -554,14 +904,14 @@ class AppLocalizations {
 
   String currentLanguageDisplayName(String localeCode) {
     if (localeCode == 'system') {
-      final sys = kTop50Languages
+      final sys = kTop100Languages
           .where((l) => l.locale.languageCode == locale.languageCode)
           .firstOrNull;
       final label = sys?.nativeName ?? locale.toLanguageTag();
       return '${_tr('followSystemShort')} · $label';
     }
     final found =
-        kTop50Languages.where((l) => l.code == localeCode).firstOrNull;
+        kTop100Languages.where((l) => l.code == localeCode).firstOrNull;
     return found?.nativeName ?? localeCode;
   }
 }
@@ -593,9 +943,9 @@ const Map<String, Map<String, String>> _localizedStrings = {
     'languageTitle': '应用语言',
     'followSystem': '跟随系统（优先）',
     'followSystemShort': '跟随系统',
-    'followSystemSubtitle': '自动匹配设备系统语言，也可从前 50 种国家/地区语言中选择',
+    'followSystemSubtitle': '自动匹配设备系统语言，也可从前 100 种国家/地区语言中选择',
     'searchLanguageHint': '搜索国家或语言名称…',
-    'languagePickerTitle': '选择语言 (前 50 国家/地区)',
+    'languagePickerTitle': '选择语言 (前 100 国家/地区)',
     'themeIosDark': 'iOS 深色',
     'themeIosLight': 'iOS 浅色',
     'themeObsidian': '影院黑金',
@@ -674,9 +1024,9 @@ const Map<String, Map<String, String>> _localizedStrings = {
     'languageTitle': '應用程式語言',
     'followSystem': '跟隨系統（優先）',
     'followSystemShort': '跟隨系統',
-    'followSystemSubtitle': '自動符合裝置語言，或從前 50 個國家/地區語言中選擇',
+    'followSystemSubtitle': '自動符合裝置語言，或從前 100 個國家/地區語言中選擇',
     'searchLanguageHint': '搜尋國家或語言…',
-    'languagePickerTitle': '選擇語言 (前 50 國家/地區)',
+    'languagePickerTitle': '選擇語言 (前 100 國家/地區)',
     'themeIosDark': 'iOS 深色',
     'themeIosLight': 'iOS 淺色',
     'themeObsidian': '劇院黑金',
@@ -756,9 +1106,9 @@ const Map<String, Map<String, String>> _localizedStrings = {
     'followSystem': 'Follow System (Default)',
     'followSystemShort': 'System',
     'followSystemSubtitle':
-        'Prioritizes device language, or pick from top 50 country languages',
+        'Prioritizes device language, or pick from top 100 country languages',
     'searchLanguageHint': 'Search country or language...',
-    'languagePickerTitle': 'Choose Language (Top 50)',
+    'languagePickerTitle': 'Choose Language (Top 100)',
     'themeIosDark': 'iOS Dark',
     'themeIosLight': 'iOS Light',
     'themeObsidian': 'Cinema Gold',
@@ -840,9 +1190,9 @@ const Map<String, Map<String, String>> _localizedStrings = {
     'languageTitle': '言語',
     'followSystem': 'システム設定に従う',
     'followSystemShort': 'システム',
-    'followSystemSubtitle': '端末の言語を優先（上位50言語から選択可能）',
+    'followSystemSubtitle': '端末の言語を優先（上位100言語から選択可能）',
     'searchLanguageHint': '国または言語を検索…',
-    'languagePickerTitle': '言語を選択 (上位50)',
+    'languagePickerTitle': '言語を選択 (上位100)',
     'themeIosDark': 'iOS ダーク',
     'themeIosLight': 'iOS ライト',
     'themeObsidian': 'シネマゴールド',
@@ -921,9 +1271,9 @@ const Map<String, Map<String, String>> _localizedStrings = {
     'languageTitle': '언어',
     'followSystem': '시스템 언어 따르기',
     'followSystemShort': '시스템',
-    'followSystemSubtitle': '기기 언어를 우선 사용 (상위 50개 언어 선택 가능)',
+    'followSystemSubtitle': '기기 언어를 우선 사용 (상위 100개 언어 선택 가능)',
     'searchLanguageHint': '국가 또는 언어 검색…',
-    'languagePickerTitle': '언어 선택 (상위 50개)',
+    'languagePickerTitle': '언어 선택 (상위 100개)',
     'themeIosDark': 'iOS 다크',
     'themeIosLight': 'iOS 라이트',
     'themeObsidian': '시네마 골드',

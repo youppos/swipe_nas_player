@@ -71,8 +71,8 @@
   - `widgets/add_source_dialog.dart`：添加本地文件夹或 SMB NAS 数据源。
 - **设置、主题、多语言与隐私 (`lib/features/settings/`, `lib/core/theme/`, `lib/core/l10n/`, `lib/core/privacy/`, `lib/core/ai/`)**：
   - `app_themes.dart`：5 套精选主题（`iosDark`、`iosLight`、`obsidianGold`、`auroraTeal`、`sakuraVelvet`）、`AppThemeTokens` 扩展、紧凑 `54dp` 毛玻璃 `FrostedBottomBarShell`（内部包裹 `NavigationBar`）。
-  - `app_localizations.dart`：内置 50 个国家/地区语言并校验 `GlobalMaterialLocalizations` 与 `GlobalCupertinoLocalizations` 覆盖，默认 `'system'`（系统语言优先）。
-  - `settings_page.dart`：Apple iOS inset-grouped 分组布局、主题可视化预览卡片、可搜索 50 语言选择器、删除策略单选、缩略图缓存统计与一键清空、隐私开关（`PrivacyCurtainWrapper`、`FLAG_SECURE`、PIN/生物识别锁）与本地 LLM（BYOK）配置。
+  - `app_localizations.dart`：内置 100 个国家/地区语言并校验 `GlobalMaterialLocalizations` 与 `GlobalCupertinoLocalizations` 覆盖，默认 `'system'`（系统语言优先）。
+  - `settings_page.dart`：Apple iOS inset-grouped 分组布局、主题可视化预览卡片、可搜索 100 语言选择器、删除策略单选、缩略图缓存统计与一键清空、隐私开关（`PrivacyCurtainWrapper`、`FLAG_SECURE`、PIN/生物识别锁）与本地 LLM（BYOK）配置。
 
 ---
 
@@ -93,7 +93,7 @@ Set-Location <repo_root>
   dart analyze
   ```
   （期望输出：`No issues found!`）
-- **单元测试与 Widget 测试**（9 个测试文件、共 26 条用例）：
+- **单元测试与 Widget 测试**（10 个测试文件、共 31 条用例）：
   ```powershell
   flutter test --no-pub --concurrency=1
   ```
@@ -105,6 +105,20 @@ Set-Location <repo_root>
   ```powershell
   adb -s <device_id> install -r build\app\outputs\flutter-apk\app-debug.apk
   ```
+
+### 3.3 真机连接调试约定 (Connected Device Debugging)
+- 当用户已连接 Android 真机（`adb devices` 列出状态为 `device` 的 `<device_id>`）时，完成代码修改与本地测试后**必须同步执行真机调试闭环**：
+  1. 加载隔离环境 `. .\scripts\android_env.ps1` 并确认 `adb devices` 在线。
+  2. 执行 `flutter build apk --debug --no-pub` 构建最新 Debug 包。
+  3. 执行 `adb -s <device_id> install -r build\app\outputs\flutter-apk\app-debug.apk` 覆盖安装。
+  4. 清理旧日志并拉起应用，检查启动阶段是否存在 `flutter` / `AndroidRuntime` 异常：
+     ```powershell
+     adb -s <device_id> logcat -c
+     adb -s <device_id> shell am start -n dev.openswipe.swipe_nas_player/.MainActivity
+     Start-Sleep -Seconds 3
+     adb -s <device_id> logcat -d -s flutter AndroidRuntime
+     ```
+  5. 若用户正在真机复现特定页面交互，可按需结合 `adb -s <device_id> logcat -d` 抓取实时报错堆栈定位并修复后重新安装验证。
 
 ---
 

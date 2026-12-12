@@ -31,253 +31,320 @@ Future<void> showPlaybackOptionsSheet({
     context: context,
     backgroundColor: Colors.transparent,
     isScrollControlled: true,
-    builder: (sheetContext) {
-      var selectedRate = currentRate;
-      var selectedMode = currentMode;
-      var audioOnly = isAudioOnly;
-      var clearScreen = isClearScreen;
-      var autoPlay = isAutoPlayNext;
+    builder: (sheetContext) => _PlaybackOptionsSheet(
+      sheetContext: sheetContext,
+      currentRate: currentRate,
+      onSelectRate: onSelectRate,
+      currentMode: currentMode,
+      onSelectMode: onSelectMode,
+      isAudioOnly: isAudioOnly,
+      onToggleAudioOnly: onToggleAudioOnly,
+      isClearScreen: isClearScreen,
+      onToggleClearScreen: onToggleClearScreen,
+      isAutoPlayNext: isAutoPlayNext,
+      onToggleAutoPlayNext: onToggleAutoPlayNext,
+      onCastTap: onCastTap,
+      onDeleteTap: onDeleteTap,
+      isDisliked: isDisliked,
+      onToggleDislikeTap: onToggleDislikeTap,
+      currentTags: currentTags,
+      onEditTagsTap: onEditTagsTap,
+    ),
+  );
+}
 
-      return StatefulBuilder(
-        builder: (context, setModalState) {
-          final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
-          final l10n = AppLocalizations.of(context);
-          final tagsPreview = currentTags.isEmpty
-              ? null
-              : currentTags.length <= 2
-                  ? currentTags.map((t) => '#$t').join(' ')
-                  : '${currentTags.take(2).map((t) => '#$t').join(' ')} +${currentTags.length - 2}';
-          return Container(
-            decoration: const BoxDecoration(
-              color: Color(0xFF1A1A1D),
-              borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+class _PlaybackOptionsSheet extends StatefulWidget {
+  const _PlaybackOptionsSheet({
+    required this.sheetContext,
+    required this.currentRate,
+    required this.onSelectRate,
+    required this.currentMode,
+    required this.onSelectMode,
+    required this.isAudioOnly,
+    required this.onToggleAudioOnly,
+    required this.isClearScreen,
+    required this.onToggleClearScreen,
+    required this.isAutoPlayNext,
+    required this.onToggleAutoPlayNext,
+    required this.onCastTap,
+    required this.onDeleteTap,
+    required this.isDisliked,
+    required this.onToggleDislikeTap,
+    required this.currentTags,
+    required this.onEditTagsTap,
+  });
+
+  final BuildContext sheetContext;
+  final double currentRate;
+  final ValueChanged<double> onSelectRate;
+  final FeedPlaybackMode currentMode;
+  final ValueChanged<FeedPlaybackMode> onSelectMode;
+  final bool isAudioOnly;
+  final ValueChanged<bool> onToggleAudioOnly;
+  final bool isClearScreen;
+  final ValueChanged<bool> onToggleClearScreen;
+  final bool isAutoPlayNext;
+  final ValueChanged<bool> onToggleAutoPlayNext;
+  final VoidCallback onCastTap;
+  final VoidCallback onDeleteTap;
+  final bool isDisliked;
+  final VoidCallback onToggleDislikeTap;
+  final List<String> currentTags;
+  final VoidCallback onEditTagsTap;
+
+  @override
+  State<_PlaybackOptionsSheet> createState() => _PlaybackOptionsSheetState();
+}
+
+class _PlaybackOptionsSheetState extends State<_PlaybackOptionsSheet> {
+  late double _selectedRate;
+  late FeedPlaybackMode _selectedMode;
+  late bool _audioOnly;
+  late bool _clearScreen;
+  late bool _autoPlay;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedRate = widget.currentRate;
+    _selectedMode = widget.currentMode;
+    _audioOnly = widget.isAudioOnly;
+    _clearScreen = widget.isClearScreen;
+    _autoPlay = widget.isAutoPlayNext;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+    final l10n = AppLocalizations.of(context);
+    final tagsPreview = widget.currentTags.isEmpty
+        ? null
+        : widget.currentTags.length <= 2
+            ? widget.currentTags.map((t) => '#$t').join(' ')
+            : '${widget.currentTags.take(2).map((t) => '#$t').join(' ')} +${widget.currentTags.length - 2}';
+    return Container(
+      decoration: const BoxDecoration(
+        color: Color(0xFF1A1A1D),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      padding: EdgeInsets.fromLTRB(16, 10, 16, 16 + bottomInset),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            // Drag handle
+            Container(
+              width: 38,
+              height: 4,
+              margin: const EdgeInsets.only(bottom: 14),
+              decoration: BoxDecoration(
+                color: Colors.white24,
+                borderRadius: BorderRadius.circular(2),
+              ),
             ),
-            padding: EdgeInsets.fromLTRB(16, 10, 16, 16 + bottomInset),
-            child: SingleChildScrollView(
+            // Top quick action card: not interested, tags, delete / trash
+            Material(
+              color: const Color(0xFF28282D),
+              borderRadius: BorderRadius.circular(14),
+              clipBehavior: Clip.antiAlias,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  // Drag handle
-                  Container(
-                    width: 38,
-                    height: 4,
-                    margin: const EdgeInsets.only(bottom: 14),
-                    decoration: BoxDecoration(
-                      color: Colors.white24,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
+                  _SheetActionRow(
+                    icon: Icons.heart_broken_outlined,
+                    title: widget.isDisliked
+                        ? l10n.undoNotInterested
+                        : l10n.notInterested,
+                    highlighted: widget.isDisliked,
+                    onTap: () {
+                      Navigator.of(widget.sheetContext).pop();
+                      widget.onToggleDislikeTap();
+                    },
                   ),
-                  // Top quick action card: not interested, tags, delete / trash
-                  Material(
-                    color: const Color(0xFF28282D),
-                    borderRadius: BorderRadius.circular(14),
-                    clipBehavior: Clip.antiAlias,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        _SheetActionRow(
-                          icon: Icons.heart_broken_outlined,
-                          title: isDisliked
-                              ? l10n.undoNotInterested
-                              : l10n.notInterested,
-                          highlighted: isDisliked,
-                          onTap: () {
-                            Navigator.of(sheetContext).pop();
-                            onToggleDislikeTap();
-                          },
-                        ),
-                        const Divider(height: 1, color: Colors.white12),
-                        _SheetActionRow(
-                          icon: Icons.label_outline_rounded,
-                          title: l10n.manageTags,
-                          trailingText: tagsPreview,
-                          onTap: () {
-                            Navigator.of(sheetContext).pop();
-                            onEditTagsTap();
-                          },
-                        ),
-                        const Divider(height: 1, color: Colors.white12),
-                        _SheetActionRow(
-                          icon: Icons.delete_outline_rounded,
-                          iconColor: Colors.orangeAccent,
-                          title: l10n.cleanupToTrash,
-                          onTap: () {
-                            Navigator.of(sheetContext).pop();
-                            onDeleteTap();
-                          },
-                        ),
-                      ],
-                    ),
+                  const Divider(height: 1, color: Colors.white12),
+                  _SheetActionRow(
+                    icon: Icons.label_outline_rounded,
+                    title: l10n.manageTags,
+                    trailingText: tagsPreview,
+                    onTap: () {
+                      Navigator.of(widget.sheetContext).pop();
+                      widget.onEditTagsTap();
+                    },
                   ),
-                  const SizedBox(height: 12),
-                  // Main settings card
-                  Container(
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF28282D),
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        // Speed selector row
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Row(
-                                children: [
-                                  Icon(
-                                    Icons.fast_forward_rounded,
-                                    color: Colors.white,
-                                    size: 20,
-                                  ),
-                                  SizedBox(width: 10),
-                                  Text(
-                                    '倍速',
-                                    style: TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 10),
-                              SingleChildScrollView(
-                                scrollDirection: Axis.horizontal,
-                                child: Row(
-                                  children: [
-                                    for (final rate in kPlaybackSpeedOptions)
-                                      Padding(
-                                        padding: const EdgeInsets.only(right: 8),
-                                        child: _SheetOptionPill(
-                                          label: '${rate}x',
-                                          selected:
-                                              (selectedRate - rate).abs() <
-                                                  0.05,
-                                          onTap: () {
-                                            setModalState(
-                                              () => selectedRate = rate,
-                                            );
-                                            onSelectRate(rate);
-                                          },
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const Divider(height: 1, color: Colors.white12),
-                        // Playback mode selector row
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Row(
-                                children: [
-                                  Icon(
-                                    Icons.repeat_rounded,
-                                    color: Colors.white,
-                                    size: 20,
-                                  ),
-                                  SizedBox(width: 10),
-                                  Text(
-                                    '播放顺序',
-                                    style: TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 10),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: [
-                                  for (final mode in FeedPlaybackMode.values)
-                                    _SheetOptionPill(
-                                      label: mode.label,
-                                      selected: selectedMode == mode,
-                                      onTap: () {
-                                        setModalState(
-                                          () => selectedMode = mode,
-                                        );
-                                        onSelectMode(mode);
-                                      },
-                                    ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                        const Divider(height: 1, color: Colors.white12),
-                        // Auto-play next video toggle
-                        _SheetSwitchRow(
-                          icon: Icons.skip_next_rounded,
-                          title: l10n.autoPlayNext,
-                          subtitle: l10n.autoPlayNextHint,
-                          value: autoPlay,
-                          onChanged: (v) {
-                            setModalState(() => autoPlay = v);
-                            onToggleAutoPlayNext(v);
-                          },
-                        ),
-                        const Divider(height: 1, color: Colors.white12),
-                        // System wireless cast
-                        _SheetActionRow(
-                          icon: Icons.cast_rounded,
-                          title: '投屏',
-                          trailingText: '无线投屏设置',
-                          onTap: () {
-                            Navigator.of(sheetContext).pop();
-                            onCastTap();
-                          },
-                        ),
-                        const Divider(height: 1, color: Colors.white12),
-                        // Audio-only background mode
-                        _SheetActionRow(
-                          icon: Icons.headphones_rounded,
-                          title: '听视频',
-                          trailingText: audioOnly ? '已开启 (点击关闭)' : '省电熄屏/后台听音',
-                          highlighted: audioOnly,
-                          onTap: () {
-                            final next = !audioOnly;
-                            setModalState(() => audioOnly = next);
-                            Navigator.of(sheetContext).pop();
-                            onToggleAudioOnly(next);
-                          },
-                        ),
-                        const Divider(height: 1, color: Colors.white12),
-                        // Clear screen mode
-                        _SheetActionRow(
-                          icon: Icons.crop_free_rounded,
-                          title: '清屏播放',
-                          trailingText: clearScreen ? '退出清屏' : '隐藏按钮与文字',
-                          highlighted: clearScreen,
-                          onTap: () {
-                            final next = !clearScreen;
-                            setModalState(() => clearScreen = next);
-                            Navigator.of(sheetContext).pop();
-                            onToggleClearScreen(next);
-                          },
-                        ),
-                      ],
-                    ),
+                  const Divider(height: 1, color: Colors.white12),
+                  _SheetActionRow(
+                    icon: Icons.delete_outline_rounded,
+                    iconColor: Colors.orangeAccent,
+                    title: l10n.cleanupToTrash,
+                    onTap: () {
+                      Navigator.of(widget.sheetContext).pop();
+                      widget.onDeleteTap();
+                    },
                   ),
                 ],
               ),
             ),
-          );
-        },
-      );
-    },
-  );
+            const SizedBox(height: 12),
+            // Main settings card
+            Container(
+              decoration: BoxDecoration(
+                color: const Color(0xFF28282D),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // Speed selector row
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Row(
+                          children: [
+                            Icon(
+                              Icons.fast_forward_rounded,
+                              color: Colors.white,
+                              size: 20,
+                            ),
+                            SizedBox(width: 10),
+                            Text(
+                              '倍速',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
+                              for (final rate in kPlaybackSpeedOptions)
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: _SheetOptionPill(
+                                    label: '${rate}x',
+                                    selected:
+                                        (_selectedRate - rate).abs() < 0.05,
+                                    onTap: () {
+                                      setState(() => _selectedRate = rate);
+                                      widget.onSelectRate(rate);
+                                    },
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(height: 1, color: Colors.white12),
+                  // Playback mode selector row
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Row(
+                          children: [
+                            Icon(
+                              Icons.repeat_rounded,
+                              color: Colors.white,
+                              size: 20,
+                            ),
+                            SizedBox(width: 10),
+                            Text(
+                              '播放顺序',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 15,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final mode in FeedPlaybackMode.values)
+                              _SheetOptionPill(
+                                label: mode.label,
+                                selected: _selectedMode == mode,
+                                onTap: () {
+                                  setState(() => _selectedMode = mode);
+                                  widget.onSelectMode(mode);
+                                },
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Divider(height: 1, color: Colors.white12),
+                  // Auto-play next video toggle
+                  _SheetSwitchRow(
+                    icon: Icons.skip_next_rounded,
+                    title: l10n.autoPlayNext,
+                    subtitle: l10n.autoPlayNextHint,
+                    value: _autoPlay,
+                    onChanged: (v) {
+                      setState(() => _autoPlay = v);
+                      widget.onToggleAutoPlayNext(v);
+                    },
+                  ),
+                  const Divider(height: 1, color: Colors.white12),
+                  // System wireless cast
+                  _SheetActionRow(
+                    icon: Icons.cast_rounded,
+                    title: '投屏',
+                    trailingText: '无线投屏设置',
+                    onTap: () {
+                      Navigator.of(widget.sheetContext).pop();
+                      widget.onCastTap();
+                    },
+                  ),
+                  const Divider(height: 1, color: Colors.white12),
+                  // Audio-only background mode
+                  _SheetActionRow(
+                    icon: Icons.headphones_rounded,
+                    title: '听视频',
+                    trailingText: _audioOnly ? '已开启 (点击关闭)' : '省电熄屏/后台听音',
+                    highlighted: _audioOnly,
+                    onTap: () {
+                      final next = !_audioOnly;
+                      setState(() => _audioOnly = next);
+                      Navigator.of(widget.sheetContext).pop();
+                      widget.onToggleAudioOnly(next);
+                    },
+                  ),
+                  const Divider(height: 1, color: Colors.white12),
+                  // Clear screen mode
+                  _SheetActionRow(
+                    icon: Icons.crop_free_rounded,
+                    title: '清屏播放',
+                    trailingText: _clearScreen ? '退出清屏' : '隐藏按钮与文字',
+                    highlighted: _clearScreen,
+                    onTap: () {
+                      final next = !_clearScreen;
+                      setState(() => _clearScreen = next);
+                      Navigator.of(widget.sheetContext).pop();
+                      widget.onToggleClearScreen(next);
+                    },
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _SheetSwitchRow extends StatelessWidget {
@@ -333,6 +400,8 @@ class _SheetSwitchRow extends StatelessWidget {
               value: value,
               activeThumbColor: Colors.white,
               activeTrackColor: const Color(0xFF00C2B3),
+              inactiveThumbColor: Colors.white70,
+              inactiveTrackColor: Colors.white24,
               onChanged: onChanged,
             ),
           ],

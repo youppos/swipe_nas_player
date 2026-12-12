@@ -6,7 +6,7 @@ import '../../core/l10n/app_localizations.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_themes.dart';
 
-/// Playback preferences, Apple-inspired themes, 50-language picker,
+/// Playback preferences, Apple-inspired themes, 100-language picker,
 /// privacy/anti-peek lock, thumbnail cache controls, and local-LLM BYOK settings.
 class SettingsPage extends ConsumerStatefulWidget {
   const SettingsPage({super.key});
@@ -57,35 +57,20 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   }
 
   Future<void> _configurePin() async {
-    final ctrl = TextEditingController();
     final pin = await showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('设置应用隐私 PIN 码'),
-        content: TextField(
-          controller: ctrl,
-          obscureText: true,
-          keyboardType: TextInputType.number,
-          maxLength: 6,
-          decoration: const InputDecoration(
-            labelText: '输入 4～6 位数字 PIN',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(ctrl.text.trim()),
-            child: const Text('保存'),
-          ),
-        ],
-      ),
+      builder: (_) => const _PinSetupDialog(),
     );
-    ctrl.dispose();
     if (pin == null || pin.length < 4) return;
-    await ref.read(credentialVaultProvider).savePin(pin);
+    try {
+      await ref.read(credentialVaultProvider).savePin(pin);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('PIN 码保存失败，请检查系统安全存储权限')),
+      );
+      return;
+    }
     ref.read(appPreferencesProvider.notifier).setAppLockEnabled(true);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -131,8 +116,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             final accent = Theme.of(context).colorScheme.primary;
             final q = query.trim().toLowerCase();
             final filtered = q.isEmpty
-                ? kTop50Languages
-                : kTop50Languages.where((lang) {
+                ? kTop100Languages
+                : kTop100Languages.where((lang) {
                     return lang.nativeName.toLowerCase().contains(q) ||
                         lang.englishName.toLowerCase().contains(q) ||
                         lang.chineseName.toLowerCase().contains(q) ||
@@ -493,7 +478,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   if (enabled) {
                     await _configurePin();
                   } else {
-                    await ref.read(credentialVaultProvider).clearPin();
+                    try {
+                      await ref.read(credentialVaultProvider).clearPin();
+                    } catch (_) {}
                     notifier.setAppLockEnabled(false);
                   }
                 },
@@ -845,6 +832,62 @@ class _SwitchOptionRow extends StatelessWidget {
           Switch(value: value, onChanged: onChanged),
         ],
       ),
+    );
+  }
+}
+
+class _PinSetupDialog extends StatefulWidget {
+  const _PinSetupDialog();
+
+  @override
+  State<_PinSetupDialog> createState() => _PinSetupDialogState();
+}
+
+class _PinSetupDialogState extends State<_PinSetupDialog> {
+  final TextEditingController _ctrl = TextEditingController();
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final pin = _ctrl.text.trim();
+    if (pin.length < 4) {
+      setState(() => _errorText = '请输入至少 4 位数字 PIN');
+      return;
+    }
+    Navigator.of(context).pop(pin);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('设置应用隐私 PIN 码'),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        obscureText: true,
+        keyboardType: TextInputType.number,
+        maxLength: 6,
+        onSubmitted: (_) => _submit(),
+        decoration: InputDecoration(
+          labelText: '输入 4～6 位数字 PIN',
+          errorText: _errorText,
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+        FilledButton(
+          onPressed: _submit,
+          child: const Text('保存'),
+        ),
+      ],
     );
   }
 }
