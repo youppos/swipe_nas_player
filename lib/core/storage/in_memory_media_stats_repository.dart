@@ -123,11 +123,15 @@ class InMemoryMediaStatsRepository implements MediaStatsRepository {
   }
 
   @override
-  Future<List<String>> getAllTags({String? sourceId}) async {
+  Future<List<String>> getAllTags({
+    String? sourceId,
+    MediaSourceType? sourceType,
+  }) async {
     final tagSet = <String>{};
     for (final item in _items.values) {
       if (item.isTrashed) continue;
       if (sourceId != null && item.sourceId != sourceId) continue;
+      if (sourceType != null && item.sourceType != sourceType) continue;
       for (final tag in item.tags) {
         final trimmed = tag.trim();
         if (trimmed.isNotEmpty) {
@@ -166,6 +170,7 @@ class InMemoryMediaStatsRepository implements MediaStatsRepository {
   @override
   Future<List<MediaItem>> queryLibrary({
     String? sourceId,
+    MediaSourceType? sourceType,
     LibrarySort sort = LibrarySort.newestAdded,
     bool favoritesOnly = false,
     bool trashedOnly = false,
@@ -181,6 +186,7 @@ class InMemoryMediaStatsRepository implements MediaStatsRepository {
         .toList(growable: false);
     final list = _items.values.where((item) {
       if (sourceId != null && item.sourceId != sourceId) return false;
+      if (sourceType != null && item.sourceType != sourceType) return false;
       if (trashedOnly != item.isTrashed) return false;
       if (dislikedOnly) {
         if (!item.isDisliked) return false;

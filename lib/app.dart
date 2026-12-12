@@ -56,7 +56,8 @@ class _AdaptiveShell extends ConsumerWidget {
 
   static const _pages = <Widget>[
     FeedPage(),
-    LibraryPage(),
+    LibraryPage(key: ValueKey('local_library'), scope: LibraryScope.local),
+    LibraryPage(key: ValueKey('network_library'), scope: LibraryScope.network),
     SettingsPage(),
   ];
 
@@ -69,46 +70,44 @@ class _AdaptiveShell extends ConsumerWidget {
         selectedIndex == 0 && ref.watch(immersiveFeedProvider);
     final l10n = AppLocalizations.of(context);
 
-    if (useRail) {
-      return Scaffold(
-        body: Row(
-          children: [
-            if (!isImmersiveFeed) ...[
-              NavigationRail(
-                selectedIndex: selectedIndex,
-                onDestinationSelected: onSelect,
-                labelType: NavigationRailLabelType.all,
-                destinations: [
-                  NavigationRailDestination(
-                    icon: const Icon(Icons.play_circle_outline_rounded),
-                    selectedIcon: const Icon(Icons.play_circle_rounded),
-                    label: Text(l10n.tabFeed),
-                  ),
-                  NavigationRailDestination(
-                    icon: const Icon(Icons.folder_outlined),
-                    selectedIcon: const Icon(Icons.folder_rounded),
-                    label: Text(l10n.tabLibrary),
-                  ),
-                  NavigationRailDestination(
-                    icon: const Icon(Icons.settings_outlined),
-                    selectedIcon: const Icon(Icons.settings_rounded),
-                    label: Text(l10n.tabSettings),
-                  ),
-                ],
-              ),
-              const VerticalDivider(width: 1),
-            ],
-            Expanded(child: _pages[selectedIndex]),
-          ],
-        ),
-      );
-    }
-
     return Scaffold(
-      body: _pages[selectedIndex],
-      bottomNavigationBar: isImmersiveFeed
-          ? null
-          : FrostedBottomBarShell(
+      body: Row(
+        children: [
+          if (useRail && !isImmersiveFeed) ...[
+            NavigationRail(
+              selectedIndex: selectedIndex,
+              onDestinationSelected: onSelect,
+              labelType: NavigationRailLabelType.all,
+              destinations: [
+                NavigationRailDestination(
+                  icon: const Icon(Icons.play_circle_outline_rounded),
+                  selectedIcon: const Icon(Icons.play_circle_rounded),
+                  label: Text(l10n.tabFeed),
+                ),
+                NavigationRailDestination(
+                  icon: const Icon(Icons.folder_outlined),
+                  selectedIcon: const Icon(Icons.folder_rounded),
+                  label: Text(l10n.tabLocalLibrary),
+                ),
+                NavigationRailDestination(
+                  icon: const Icon(Icons.cloud_outlined),
+                  selectedIcon: const Icon(Icons.cloud_rounded),
+                  label: Text(l10n.tabNetworkLibrary),
+                ),
+                NavigationRailDestination(
+                  icon: const Icon(Icons.settings_outlined),
+                  selectedIcon: const Icon(Icons.settings_rounded),
+                  label: Text(l10n.tabSettings),
+                ),
+              ],
+            ),
+            const VerticalDivider(width: 1),
+          ],
+          Expanded(child: _pages[selectedIndex]),
+        ],
+      ),
+      bottomNavigationBar: (!useRail && !isImmersiveFeed)
+          ? FrostedBottomBarShell(
               child: NavigationBar(
                 height: 54,
                 selectedIndex: selectedIndex,
@@ -122,7 +121,12 @@ class _AdaptiveShell extends ConsumerWidget {
                   NavigationDestination(
                     icon: const Icon(Icons.folder_outlined),
                     selectedIcon: const Icon(Icons.folder_rounded),
-                    label: l10n.tabLibrary,
+                    label: l10n.tabLocalLibrary,
+                  ),
+                  NavigationDestination(
+                    icon: const Icon(Icons.cloud_outlined),
+                    selectedIcon: const Icon(Icons.cloud_rounded),
+                    label: l10n.tabNetworkLibrary,
                   ),
                   NavigationDestination(
                     icon: const Icon(Icons.settings_outlined),
@@ -131,7 +135,8 @@ class _AdaptiveShell extends ConsumerWidget {
                   ),
                 ],
               ),
-            ),
+            )
+          : null,
     );
   }
 }

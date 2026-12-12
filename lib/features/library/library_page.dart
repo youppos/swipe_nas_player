@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 
+import '../../core/cache/network_cache_policy.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/layout/responsive_layout.dart';
 import '../../core/models/media_item.dart';
@@ -15,16 +17,28 @@ import '../../core/thumbnails/local_thumbnail_image.dart';
 import '../../core/thumbnails/thumbnail_service.dart';
 import '../../core/ui/quick_snackbar.dart';
 import '../feed/feed_controller.dart';
+import 'cache_tasks_page.dart';
 import 'widgets/add_source_dialog.dart';
 import 'widgets/cold_cleanup_sheet.dart';
+import 'widgets/folder_browser_view.dart';
+import 'widgets/poster_placeholder_cover.dart';
 
-enum _LibraryFilter { all, favorites, disliked, trashed }
+enum LibraryScope { local, network }
 
-/// Responsive waterfall media library with a compact collapsible header,
-/// lazy hardware/keyframe thumbnails, multi-tag & disliked filtering,
-/// batch selection/deletion, source management, and Cold Data Cleanup.
+enum _BrowseMode { folder, waterfall }
+
+enum _LibraryFilter { all, favorites, cached, disliked, trashed }
+
+/// Responsive waterfall & folder-hierarchy media library with a compact
+/// collapsible header, lazy hardware/keyframe thumbnails, multi-tag & disliked
+/// filtering, batch selection/deletion, source editing, and Cold Data Cleanup.
 class LibraryPage extends ConsumerStatefulWidget {
-  const LibraryPage({super.key});
+  const LibraryPage({
+    super.key,
+    this.scope = LibraryScope.local,
+  });
+
+  final LibraryScope scope;
 
   @override
   ConsumerState<LibraryPage> createState() => _LibraryPageState();
@@ -37,6 +51,8 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
   String? _selectedSourceId;
   _LibraryFilter _filter = _LibraryFilter.all;
   LibrarySort _sort = LibrarySort.coldLargeFirst;
+  late _BrowseMode _browseMode;
+  String _currentFolderPath = '';
   final Set<String> _selectedTags = {};
   TagMatchMode _tagMatchMode = TagMatchMode.any;
   String _searchQuery = '';
@@ -47,10 +63,31 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
   final Set<String> _selectedItemIds = {};
   final TextEditingController _searchCtrl = TextEditingController();
 
+  MediaSourceType get _scopedSourceType =>
+      widget.scope == LibraryScope.local
+          ? MediaSourceType.local
+          : MediaSourceType.smb;
+
+  bool _matchesScope(SourceConfig s) => widget.scope == LibraryScope.local
+      ? s.type == MediaSourceType.local
+      : s.type != MediaSourceType.local;
+
   @override
   void initState() {
     super.initState();
+    _browseMode = widget.scope == LibraryScope.local
+        ? _BrowseMode.folder
+        : _BrowseMode.waterfall;
+    _currentFolderPath =
+        ref.read(libraryFolderPathsProvider)[widget.scope.name] ?? '';
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadData());
+  }
+
+  void _setFolderPath(String nextPath) {
+    setState(() => _currentFolderPath = nextPath);
+    ref
+        .read(libraryFolderPathsProvider.notifier)
+        .setPath(widget.scope.name, nextPath);
   }
 
   @override
@@ -73,30 +110,43 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
   Future<void> _loadData() async {
     setState(() => _loading = true);
     final repo = ref.read(mediaStatsRepositoryProvider);
-    var sources = await repo.getSources();
+    var allSources = await repo.getSources();
 
-    if (kIsWeb && sources.isEmpty) {
-      final demoConfig = SourceConfig(
-        id: 'web_demo_source',
-        name: 'Web 演示媒体库',
-        type: MediaSourceType.local,
-        rootPath: '/demo',
-        createdAt: DateTime.now(),
-      );
-      await repo.upsertSource(demoConfig);
-      final source =
-          await ref.read(mediaSourceRegistryProvider).getOrCreate(demoConfig);
-      final discovered = await source.scanMedia();
-      await repo.upsertDiscoveredItems(discovered);
-      sources = await repo.getSources();
-    } else if (!kIsWeb && sources.isEmpty) {
-      await ref.read(feedControllerProvider.notifier).scanDefaultLocalMedia();
-      sources = await repo.getSources();
+    if (widget.scope == LibraryScope.local) {
+      if (kIsWeb && allSources.isEmpty) {
+        final demoConfig = SourceConfig(
+          id: 'web_demo_source',
+          name: 'Web 演示媒体库',
+          type: MediaSourceType.local,
+          rootPath: '/demo',
+          createdAt: DateTime.now(),
+        );
+        await repo.upsertSource(demoConfig);
+        final source =
+            await ref.read(mediaSourceRegistryProvider).getOrCreate(demoConfig);
+        final discovered = await source.scanMedia();
+        await repo.upsertDiscoveredItems(discovered);
+        allSources = await repo.getSources();
+      } else if (!kIsWeb && allSources.isEmpty) {
+        await ref.read(feedControllerProvider.notifier).scanDefaultLocalMedia();
+        allSources = await repo.getSources();
+      }
     }
 
-    final availableTags = await repo.getAllTags(sourceId: _selectedSourceId);
-    final items = await repo.queryLibrary(
+    final scopedSources =
+        allSources.where(_matchesScope).toList(growable: false);
+    if (_selectedSourceId != null &&
+        !scopedSources.any((s) => s.id == _selectedSourceId)) {
+      _selectedSourceId = null;
+    }
+
+    final availableTags = await repo.getAllTags(
       sourceId: _selectedSourceId,
+      sourceType: _scopedSourceType,
+    );
+    var items = await repo.queryLibrary(
+      sourceId: _selectedSourceId,
+      sourceType: _scopedSourceType,
       sort: _sort,
       favoritesOnly: _filter == _LibraryFilter.favorites,
       trashedOnly: _filter == _LibraryFilter.trashed,
@@ -107,10 +157,24 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
       searchQuery: _searchQuery,
     );
 
+    if (widget.scope == LibraryScope.network &&
+        _filter == _LibraryFilter.cached) {
+      final prefs = ref.read(appPreferencesProvider);
+      final cachedIds = await ref
+          .read(networkVideoCacheProvider)
+          .filterCachedIds(
+            items.map((e) => e.id),
+            maxAge: prefs.networkCacheRetention.maxAge,
+          );
+      items = items
+          .where((e) => cachedIds.contains(e.id))
+          .toList(growable: false);
+    }
+
     if (!mounted) return;
     final visibleIds = items.map((e) => e.id).toSet();
     setState(() {
-      _sources = sources;
+      _sources = scopedSources;
       _availableTags = availableTags;
       _items = items;
       _selectedItemIds.retainAll(visibleIds);
@@ -154,6 +218,73 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
           ..addAll(_items.map((e) => e.id));
       }
     });
+  }
+
+  Future<void> _batchCacheSelected() async {
+    final targets = _selectedItems
+        .where((e) => e.sourceType == MediaSourceType.smb)
+        .toList(growable: false);
+    if (targets.isEmpty || _batchBusy) return;
+    setState(() => _batchBusy = true);
+    try {
+      final prefs = ref.read(appPreferencesProvider);
+      final cache = ref.read(networkVideoCacheProvider);
+      final registry = ref.read(mediaSourceRegistryProvider);
+      var cachedCount = 0;
+      for (final item in targets) {
+        final cfg = _sources.where((s) => s.id == item.sourceId).firstOrNull;
+        if (cfg == null) continue;
+        final ext = p.extension(item.relativePath);
+        await cache.cacheFromStream(
+          itemId: item.id,
+          title: item.title,
+          expectedTotalBytes: item.sizeBytes,
+          extensionHint: ext.isEmpty ? '.mp4' : ext,
+          triggerSource: CacheTriggerSource.manual,
+          openStream: () => registry.openDownloadStream(cfg, item),
+          maxAge: prefs.networkCacheRetention.maxAge,
+          maxBytes: prefs.networkCacheMaxSize.maxBytes,
+        );
+        cachedCount++;
+      }
+      if (mounted) {
+        setState(() {
+          _selectedItemIds.clear();
+          _selectionMode = false;
+        });
+      }
+      await _loadData();
+      _showSnack('已缓存 $cachedCount 个网络视频到本地');
+    } catch (e) {
+      _showSnack('缓存失败：$e');
+    } finally {
+      if (mounted) setState(() => _batchBusy = false);
+    }
+  }
+
+  Future<void> _batchClearCachedSelected() async {
+    final targets = _selectedItems;
+    if (targets.isEmpty || _batchBusy) return;
+    setState(() => _batchBusy = true);
+    try {
+      final cache = ref.read(networkVideoCacheProvider);
+      var removed = 0;
+      for (final item in targets) {
+        if (await cache.removeCachedItem(item.id)) {
+          removed++;
+        }
+      }
+      if (mounted) {
+        setState(() {
+          _selectedItemIds.clear();
+          _selectionMode = false;
+        });
+      }
+      await _loadData();
+      _showSnack('已清除 $removed 个本地缓存');
+    } finally {
+      if (mounted) setState(() => _batchBusy = false);
+    }
   }
 
   Future<void> _batchRestoreInterested() async {
@@ -345,18 +476,155 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
   Future<void> _addSource() async {
     final result = await showDialog<AddSourceResult>(
       context: context,
-      builder: (_) => const AddSourceDialog(),
+      builder: (_) => AddSourceDialog(
+        defaultType: _scopedSourceType,
+        lockType: true,
+      ),
     );
     if (result == null) return;
 
     final repo = ref.read(mediaStatsRepositoryProvider);
     final vault = ref.read(credentialVaultProvider);
     await repo.upsertSource(result.config);
-    if (result.password.isNotEmpty) {
-      await vault.saveSourcePassword(result.config.id, result.password);
+    if (result.password != null && result.password!.isNotEmpty) {
+      await vault.saveSourcePassword(result.config.id, result.password!);
     }
 
     await _scanSource(result.config);
+  }
+
+  Future<void> _editSource(SourceConfig config) async {
+    final result = await showDialog<AddSourceResult>(
+      context: context,
+      builder: (_) => AddSourceDialog(initialConfig: config),
+    );
+    if (result == null) return;
+
+    final repo = ref.read(mediaStatsRepositoryProvider);
+    final vault = ref.read(credentialVaultProvider);
+    await repo.upsertSource(result.config);
+    if (result.password != null) {
+      if (result.password!.isEmpty) {
+        await vault.deleteSourcePassword(result.config.id);
+      } else {
+        await vault.saveSourcePassword(result.config.id, result.password!);
+      }
+    }
+    await ref.read(mediaSourceRegistryProvider).remove(result.config.id);
+    await _scanSource(result.config);
+  }
+
+  Future<void> _deleteSource(SourceConfig config) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('删除数据源'),
+        content: Text(
+          '确定要移除数据源「${config.name}」吗？\n'
+          '这将清除该源在媒体库中的索引记录，不会删除设备或 NAS 上的原始视频文件。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    final repo = ref.read(mediaStatsRepositoryProvider);
+    final vault = ref.read(credentialVaultProvider);
+    await ref.read(mediaSourceRegistryProvider).remove(config.id);
+    await vault.deleteSourcePassword(config.id);
+    await repo.deleteSource(config.id);
+    if (_selectedSourceId == config.id) {
+      _selectedSourceId = null;
+    }
+    _setFolderPath('');
+    await ref.read(feedControllerProvider.notifier).reloadFromRepository();
+    await _loadData();
+    _showSnack('已移除数据源「${config.name}」');
+  }
+
+  Future<void> _showSourceActions(SourceConfig config) async {
+    final tokens = AppThemeTokens.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    await showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      backgroundColor: tokens.cardBackground,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetCtx) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox(height: 10),
+          Container(
+            width: 38,
+            height: 4,
+            decoration: BoxDecoration(
+              color: tokens.hairlineSeparator,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+          ListTile(
+            leading: Icon(
+              config.type == MediaSourceType.smb
+                  ? Icons.dns_outlined
+                  : Icons.folder_outlined,
+              color: scheme.primary,
+            ),
+            title: Text(
+              config.name,
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+            subtitle: Text(
+              config.type == MediaSourceType.smb
+                  ? '${config.host}:${config.port}/${config.shareName}'
+                  : config.rootPath,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          const Divider(height: 1),
+          ListTile(
+            leading: const Icon(Icons.edit_outlined),
+            title: const Text('修改配置'),
+            onTap: () {
+              Navigator.of(sheetCtx).pop();
+              _editSource(config);
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.refresh_rounded),
+            title: const Text('重新扫描'),
+            onTap: () {
+              Navigator.of(sheetCtx).pop();
+              _scanSource(config);
+            },
+          ),
+          ListTile(
+            leading: Icon(Icons.delete_outline_rounded, color: scheme.error),
+            title: Text('删除数据源', style: TextStyle(color: scheme.error)),
+            onTap: () {
+              Navigator.of(sheetCtx).pop();
+              _deleteSource(config);
+            },
+          ),
+          const SizedBox(height: 8),
+        ],
+      ),
+    );
   }
 
   Future<void> _scanSource(SourceConfig config) async {
@@ -473,11 +741,28 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
   }
 
   void _openInFeed(int index) {
-    if (_filter == _LibraryFilter.trashed) return;
+    _openQueueInFeed(_items, index);
+  }
+
+  void _openQueueInFeed(List<MediaItem> queue, int index) {
+    if (_filter == _LibraryFilter.trashed || queue.isEmpty) return;
     ref
         .read(feedControllerProvider.notifier)
-        .setQueue(_items, initialIndex: index);
-    ref.read(navigationTabProvider.notifier).selectTab(0);
+        .setQueue(queue, initialIndex: index.clamp(0, queue.length - 1));
+    ref
+        .read(navigationTabProvider.notifier)
+        .openFeedFromTab(widget.scope == LibraryScope.local ? 1 : 2);
+  }
+
+  void _navigateUpFolder() {
+    if (_currentFolderPath.isEmpty) return;
+    final parts = _currentFolderPath
+        .split('/')
+        .where((e) => e.isNotEmpty)
+        .toList();
+    _setFolderPath(
+      parts.length <= 1 ? '' : parts.sublist(0, parts.length - 1).join('/'),
+    );
   }
 
   String _formatSize(int bytes) {
@@ -520,10 +805,16 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
     if (_filter == _LibraryFilter.disliked) {
       return '暂无「不感兴趣」的视频';
     }
+    if (_filter == _LibraryFilter.cached) {
+      return '暂无已缓存的网络视频';
+    }
     if (_selectedTags.isNotEmpty) {
       return '没有匹配当前标签筛选的视频';
     }
-    return '暂无视频，点击右上角 + 添加本地文件夹或 SMB 共享';
+    if (widget.scope == LibraryScope.network) {
+      return '暂无网络视频，点击右上角 + 添加 SMB / NAS 共享';
+    }
+    return '暂无本地视频，点击右上角扫描或添加本地文件夹';
   }
 
   Future<void> _openTagFilterDropdown(
@@ -917,6 +1208,42 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                       ),
                     ),
                     const SizedBox(width: 8),
+                  ] else if (widget.scope == LibraryScope.network &&
+                      _filter == _LibraryFilter.cached) ...[
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        key: const Key('library_batch_clear_cache_button'),
+                        onPressed:
+                            hasSelection ? _batchClearCachedSelected : null,
+                        icon: const Icon(
+                          Icons.cleaning_services_outlined,
+                          size: 17,
+                        ),
+                        label: const Text(
+                          '清除缓存',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ] else if (widget.scope == LibraryScope.network) ...[
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        key: const Key('library_batch_cache_button'),
+                        onPressed: hasSelection ? _batchCacheSelected : null,
+                        icon: const Icon(
+                          Icons.cloud_download_outlined,
+                          size: 17,
+                        ),
+                        label: const Text(
+                          '缓存选中',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
                   ],
                   Expanded(
                     child: FilledButton.icon(
@@ -959,7 +1286,19 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
         (_sources.isNotEmpty ? 38.0 : 0.0) +
         (hasTagsBar ? 38.0 : 0.0);
 
-    return Scaffold(
+    final isFolderMode = _browseMode == _BrowseMode.folder;
+    final slice = isFolderMode
+        ? buildDirectorySlice(_items, _currentFolderPath)
+        : null;
+
+    return PopScope(
+      canPop: !isFolderMode || _currentFolderPath.isEmpty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          _navigateUpFolder();
+        }
+      },
+      child: Scaffold(
       bottomNavigationBar:
           _selectionMode ? _buildBatchActionBar(context, l10n, tokens) : null,
       body: LayoutBuilder(
@@ -971,6 +1310,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                 floating: true,
                 snap: true,
                 pinned: false,
+                automaticallyImplyLeading: false,
                 titleSpacing: 16,
                 title: _searchExpanded
                     ? TextField(
@@ -995,7 +1335,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                           _loadData();
                         },
                       )
-                    : Text(l10n.libraryTitle),
+                    : null,
                 actions: [
                   if (!_searchExpanded)
                     IconButton(
@@ -1003,6 +1343,22 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                       onPressed: () => setState(() => _searchExpanded = true),
                       icon: const Icon(Icons.search),
                     ),
+                  IconButton(
+                    key: const Key('library_browse_mode_toggle'),
+                    tooltip: isFolderMode ? '切换为瀑布流视图' : '切换为文件夹视图',
+                    onPressed: () {
+                      setState(() {
+                        _browseMode = isFolderMode
+                            ? _BrowseMode.waterfall
+                            : _BrowseMode.folder;
+                      });
+                    },
+                    icon: Icon(
+                      isFolderMode
+                          ? Icons.grid_view_rounded
+                          : Icons.folder_copy_outlined,
+                    ),
+                  ),
                   IconButton(
                     tooltip:
                         _selectionMode ? l10n.exitBatchSelect : l10n.batchSelect,
@@ -1013,29 +1369,63 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                           : Icons.checklist_rounded,
                     ),
                   ),
-                  IconButton(
-                    tooltip: '扫描本机全部视频',
-                    onPressed: () async {
-                      final count = await ref
-                          .read(feedControllerProvider.notifier)
-                          .scanDefaultLocalMedia(force: true);
-                      await ref
-                          .read(feedControllerProvider.notifier)
-                          .reloadFromRepository();
-                      await _loadData();
-                      _showSnack('本机媒体库扫描完成：发现 $count 个视频');
-                    },
-                    icon: const Icon(Icons.perm_media_outlined),
-                  ),
+                  if (widget.scope == LibraryScope.network)
+                    ValueListenableBuilder<List<NetworkCacheTaskInfo>>(
+                      valueListenable:
+                          ref.read(networkVideoCacheProvider).tasksNotifier,
+                      builder: (ctx, tasks, _) {
+                        final activeCount =
+                            tasks.where((t) => t.isActive).length;
+                        return IconButton(
+                          key: const Key('library_cache_tasks_button'),
+                          tooltip: '缓存任务与进度',
+                          onPressed: () => Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const CacheTasksPage(),
+                            ),
+                          ),
+                          icon: Badge(
+                            isLabelVisible: activeCount > 0,
+                            label: Text('$activeCount'),
+                            child: Icon(
+                              activeCount > 0
+                                  ? Icons.downloading_rounded
+                                  : Icons.cloud_download_outlined,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  if (widget.scope == LibraryScope.local)
+                    IconButton(
+                      tooltip: '扫描本机全部视频',
+                      onPressed: () async {
+                        final count = await ref
+                            .read(feedControllerProvider.notifier)
+                            .scanDefaultLocalMedia(force: true);
+                        await ref
+                            .read(feedControllerProvider.notifier)
+                            .reloadFromRepository();
+                        await _loadData();
+                        _showSnack('本机媒体库扫描完成：发现 $count 个视频');
+                      },
+                      icon: const Icon(Icons.perm_media_outlined),
+                    ),
                   IconButton(
                     tooltip: '硬盘瘦身助手',
                     onPressed: _openColdCleanupAssistant,
                     icon: const Icon(Icons.cleaning_services_outlined),
                   ),
                   IconButton(
-                    tooltip: '添加数据源',
+                    tooltip: widget.scope == LibraryScope.network
+                        ? '添加网络资源'
+                        : '添加本地目录',
                     onPressed: _addSource,
-                    icon: const Icon(Icons.add_circle_outline),
+                    icon: Icon(
+                      widget.scope == LibraryScope.network
+                          ? Icons.add_to_queue_outlined
+                          : Icons.create_new_folder_outlined,
+                    ),
                   ),
                 ],
                 bottom: PreferredSize(
@@ -1063,6 +1453,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                                   selected: _selectedSourceId == null,
                                   onSelected: (_) {
                                     _selectedSourceId = null;
+                                    _setFolderPath('');
                                     _loadData();
                                   },
                                 ),
@@ -1070,30 +1461,36 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                               for (final s in _sources)
                                 Padding(
                                   padding: const EdgeInsets.only(right: 6),
-                                  child: InputChip(
-                                    visualDensity: VisualDensity.compact,
-                                    side: BorderSide.none,
-                                    shape: const StadiumBorder(),
-                                    backgroundColor: tokens.secondaryFill,
-                                    selectedColor:
-                                        accent.withValues(alpha: 0.2),
-                                    showCheckmark: false,
-                                    avatar: Icon(
-                                      s.type == MediaSourceType.smb
-                                          ? Icons.dns_outlined
-                                          : Icons.folder_outlined,
-                                      size: 15,
+                                  child: GestureDetector(
+                                    onLongPress: () => _showSourceActions(s),
+                                    child: InputChip(
+                                      visualDensity: VisualDensity.compact,
+                                      side: BorderSide.none,
+                                      shape: const StadiumBorder(),
+                                      backgroundColor: tokens.secondaryFill,
+                                      selectedColor:
+                                          accent.withValues(alpha: 0.2),
+                                      showCheckmark: false,
+                                      avatar: Icon(
+                                        s.type == MediaSourceType.smb
+                                            ? Icons.dns_outlined
+                                            : Icons.folder_outlined,
+                                        size: 15,
+                                      ),
+                                      label: Text(s.name),
+                                      selected: _selectedSourceId == s.id,
+                                      onSelected: (_) {
+                                        _selectedSourceId = s.id;
+                                        _setFolderPath('');
+                                        _loadData();
+                                      },
+                                      onDeleted: () => _showSourceActions(s),
+                                      deleteIcon: const Icon(
+                                        Icons.more_horiz_rounded,
+                                        size: 15,
+                                      ),
+                                      deleteButtonTooltipMessage: '管理数据源',
                                     ),
-                                    label: Text(s.name),
-                                    selected: _selectedSourceId == s.id,
-                                    onSelected: (_) {
-                                      _selectedSourceId = s.id;
-                                      _loadData();
-                                    },
-                                    onDeleted: () => _scanSource(s),
-                                    deleteIcon:
-                                        const Icon(Icons.refresh, size: 15),
-                                    deleteButtonTooltipMessage: '重新扫描',
                                   ),
                                 ),
                             ],
@@ -1129,6 +1526,19 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
                                           _loadData();
                                         },
                                       ),
+                                      if (widget.scope ==
+                                          LibraryScope.network) ...[
+                                        const SizedBox(width: 6),
+                                        _FilterPill(
+                                          label: '已缓存',
+                                          selected:
+                                              _filter == _LibraryFilter.cached,
+                                          onTap: () {
+                                            _filter = _LibraryFilter.cached;
+                                            _loadData();
+                                          },
+                                        ),
+                                      ],
                                       const SizedBox(width: 6),
                                       _FilterPill(
                                         label: l10n.filterDisliked,
@@ -1226,17 +1636,142 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
               else if (_items.isEmpty)
                 SliverFillRemaining(
                   child: Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.video_library_outlined, size: 52),
-                        const SizedBox(height: 12),
-                        Text(_emptyMessage()),
-                      ],
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            widget.scope == LibraryScope.network
+                                ? Icons.cloud_off_outlined
+                                : Icons.video_library_outlined,
+                            size: 52,
+                            color: tokens.mutedText,
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            _emptyMessage(),
+                            textAlign: TextAlign.center,
+                          ),
+                          if (widget.scope == LibraryScope.network &&
+                              _sources.isEmpty) ...[
+                            const SizedBox(height: 16),
+                            FilledButton.icon(
+                              onPressed: _addSource,
+                              icon: const Icon(Icons.add_rounded),
+                              label: const Text('添加 SMB / NAS 网络源'),
+                            ),
+                          ],
+                        ],
+                      ),
                     ),
                   ),
                 )
-              else
+              else if (isFolderMode && slice != null) ...[
+                if (_currentFolderPath.isNotEmpty)
+                  SliverToBoxAdapter(
+                    child: FolderBreadcrumbBar(
+                      rootLabel: widget.scope == LibraryScope.local
+                          ? l10n.localLibraryTitle
+                          : l10n.networkLibraryTitle,
+                      currentPath: _currentFolderPath,
+                      onNavigate: _setFolderPath,
+                    ),
+                  ),
+                if (slice.folders.isEmpty && slice.directFiles.isEmpty)
+                  SliverFillRemaining(
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const IosFolderIcon(size: 54),
+                          const SizedBox(height: 12),
+                          const Text('当前文件夹暂无视频'),
+                          if (_currentFolderPath.isNotEmpty) ...[
+                            const SizedBox(height: 12),
+                            OutlinedButton.icon(
+                              onPressed: () => _setFolderPath(''),
+                              icon: const Icon(Icons.home_outlined, size: 18),
+                              label: const Text('返回根目录'),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  )
+                else ...[
+                  if (slice.folders.isNotEmpty)
+                    SliverList.separated(
+                      itemCount: slice.folders.length,
+                      separatorBuilder: (_, _) => Divider(
+                        height: 1,
+                        indent: 72,
+                        color: tokens.hairlineSeparator.withValues(alpha: 0.45),
+                      ),
+                      itemBuilder: (context, index) {
+                        final folder = slice.folders[index];
+                        return FolderListTile(
+                          key: ValueKey('folder_${folder.path}'),
+                          folder: folder,
+                          sizeText: _formatSize(folder.totalBytes),
+                          onOpen: () => _setFolderPath(folder.path),
+                          onPlayAll: () =>
+                              _openQueueInFeed(folder.recursiveItems, 0),
+                          onBatchSelect: () {
+                            setState(() {
+                              _selectionMode = true;
+                              _selectedItemIds
+                                ..clear()
+                                ..addAll(
+                                  folder.recursiveItems.map((e) => e.id),
+                                );
+                            });
+                          },
+                        );
+                      },
+                    ),
+                  if (slice.directFiles.isNotEmpty)
+                    SliverPadding(
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 16),
+                      sliver: SliverGrid(
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: cols,
+                          crossAxisSpacing: 10,
+                          mainAxisSpacing: 10,
+                          childAspectRatio: 0.72,
+                        ),
+                        delegate: SliverChildBuilderDelegate(
+                          (context, index) {
+                            final item = slice.directFiles[index];
+                            final isSelected =
+                                _selectedItemIds.contains(item.id);
+                            return _MediaCard(
+                              key: ValueKey(item.id),
+                              item: item,
+                              formattedSize: _formatSize(item.sizeBytes),
+                              resolveUri: () => _resolveThumbUri(item),
+                              selectionMode: _selectionMode,
+                              selected: isSelected,
+                              onTap: _selectionMode
+                                  ? () => _toggleItemSelection(item)
+                                  : () => _openQueueInFeed(
+                                        slice.directFiles,
+                                        index,
+                                      ),
+                              onLongPress: () => _selectionMode
+                                  ? _toggleItemSelection(item)
+                                  : _enterSelectionWith(item),
+                              onRestore: item.isTrashed && !_selectionMode
+                                  ? () => _restoreTrashedItem(item)
+                                  : null,
+                            );
+                          },
+                          childCount: slice.directFiles.length,
+                        ),
+                      ),
+                    ),
+                ],
+              ] else
                 SliverPadding(
                   padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
                   sliver: SliverGrid(
@@ -1275,6 +1810,7 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
             ],
           );
         },
+      ),
       ),
     );
   }
@@ -1407,34 +1943,17 @@ class _MediaCardState extends ConsumerState<_MediaCard> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Expanded(
-              child: Container(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      Colors.deepPurple.shade900,
-                      Colors.blueGrey.shade900,
-                    ],
-                  ),
-                ),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    if (_thumbPath != null)
-                      buildLocalThumbnailImage(_thumbPath!, fit: BoxFit.cover)
-                    else
-                      const Center(
-                        child: Icon(
-                          Icons.play_circle_outline,
-                          size: 40,
-                          color: Colors.white54,
-                        ),
-                      ),
-                    if (widget.selected)
-                      ColoredBox(
-                        color: scheme.primary.withValues(alpha: 0.18),
-                      ),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (_thumbPath != null)
+                    buildLocalThumbnailImage(_thumbPath!, fit: BoxFit.cover)
+                  else
+                    PosterPlaceholderCover(item: widget.item),
+                  if (widget.selected)
+                    ColoredBox(
+                      color: scheme.primary.withValues(alpha: 0.18),
+                    ),
                     Positioned(
                       top: 6,
                       left: 6,
@@ -1515,7 +2034,6 @@ class _MediaCardState extends ConsumerState<_MediaCard> {
                   ],
                 ),
               ),
-            ),
             Padding(
               padding: const EdgeInsets.all(8),
               child: Column(

@@ -264,12 +264,18 @@ class DriftMediaStatsRepository implements MediaStatsRepository {
   }
 
   @override
-  Future<List<String>> getAllTags({String? sourceId}) async {
+  Future<List<String>> getAllTags({
+    String? sourceId,
+    MediaSourceType? sourceType,
+  }) async {
     final stmt = _db.select(_db.mediaItems)
       ..where((t) {
         Expression<bool> cond = t.isTrashed.equals(false);
         if (sourceId != null) {
           cond = cond & t.sourceId.equals(sourceId);
+        }
+        if (sourceType != null) {
+          cond = cond & t.sourceType.equals(sourceType.name);
         }
         return cond;
       });
@@ -315,6 +321,7 @@ class DriftMediaStatsRepository implements MediaStatsRepository {
   @override
   Future<List<MediaItem>> queryLibrary({
     String? sourceId,
+    MediaSourceType? sourceType,
     LibrarySort sort = LibrarySort.newestAdded,
     bool favoritesOnly = false,
     bool trashedOnly = false,
@@ -329,6 +336,9 @@ class DriftMediaStatsRepository implements MediaStatsRepository {
         Expression<bool> cond = t.isTrashed.equals(trashedOnly);
         if (sourceId != null) {
           cond = cond & t.sourceId.equals(sourceId);
+        }
+        if (sourceType != null) {
+          cond = cond & t.sourceType.equals(sourceType.name);
         }
         if (dislikedOnly) {
           cond = cond & t.isDisliked.equals(true);

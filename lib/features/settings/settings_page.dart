@@ -2,9 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/ai/local_llm_client.dart';
+import '../../core/cache/network_cache_policy.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/providers/app_providers.dart';
 import '../../core/theme/app_themes.dart';
+import '../../core/ui/quick_snackbar.dart';
+import 'favorite_icon_settings_page.dart';
+import 'gesture_settings_page.dart';
+import 'network_cache_settings_page.dart';
+import 'video_fit_settings_page.dart';
 
 /// Playback preferences, Apple-inspired themes, 100-language picker,
 /// privacy/anti-peek lock, thumbnail cache controls, and local-LLM BYOK settings.
@@ -21,6 +27,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   late final TextEditingController _apiKeyCtrl;
 
   int _cacheBytes = 0;
+  int _networkCacheBytes = 0;
   bool _testingLlm = false;
   String? _llmStatus;
 
@@ -43,17 +50,35 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   }
 
   Future<void> _refreshCacheSize() async {
-    final bytes = await ref.read(thumbnailServiceProvider).getCacheSizeBytes();
-    if (mounted) setState(() => _cacheBytes = bytes);
+    final thumbBytes =
+        await ref.read(thumbnailServiceProvider).getCacheSizeBytes();
+    final prefs = ref.read(appPreferencesProvider);
+    final netStats = await ref.read(networkVideoCacheProvider).getCacheStats(
+          maxAge: prefs.networkCacheRetention.maxAge,
+        );
+    if (mounted) {
+      setState(() {
+        _cacheBytes = thumbBytes;
+        _networkCacheBytes = netStats.bytes;
+      });
+    }
   }
 
   Future<void> _clearThumbnails(AppLocalizations l10n) async {
     await ref.read(thumbnailServiceProvider).clearCache();
     await _refreshCacheSize();
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(l10n.cacheClearedSnack)),
+    showQuickFeedbackSnackBar(
+      ScaffoldMessenger.of(context),
+      message: l10n.cacheClearedSnack,
     );
+  }
+
+  String _formatCacheSize(int bytes) {
+    if (bytes >= 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+    }
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   }
 
   Future<void> _configurePin() async {
@@ -253,6 +278,10 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     );
   }
 
+  String _gestureLabel(GesturePreset preset) {
+    return preset == GesturePreset.classicSwipe ? '经典刷片' : '抖音精选';
+  }
+
   @override
   Widget build(BuildContext context) {
     final prefs = ref.watch(appPreferencesProvider);
@@ -371,10 +400,291 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             ],
           ),
 
-          // 2. Playback Cleanup & Cache
-          _SettingsSectionHeader(l10n.sectionPlaybackStorage),
+          // 2. Privacy & Security
+          _SettingsSectionHeader(l10n.sectionPrivacy),
           _GroupedInsetCard(
             children: [
+              _SwitchOptionRow(
+                icon: Icons.blur_on_rounded,
+                title: l10n.privacyCurtainTitle,
+                subtitle: l10n.privacyCurtainSubtitle,
+                value: prefs.privacyCurtainEnabled,
+                onChanged: notifier.setPrivacyCurtainEnabled,
+              ),
+              const Divider(indent: 48),
+              _SwitchOptionRow(
+                icon: Icons.screen_lock_portrait_rounded,
+                title: l10n.secureScreenTitle,
+                subtitle: l10n.secureScreenSubtitle,
+                value: prefs.secureScreenEnabled,
+                onChanged: notifier.setSecureScreenEnabled,
+              ),
+              const Divider(indent: 48),
+              _SwitchOptionRow(
+                icon: Icons.pin_outlined,
+                title: l10n.appLockTitle,
+                subtitle: l10n.appLockSubtitle,
+                value: prefs.appLockEnabled,
+                onChanged: (enabled) async {
+                  if (enabled) {
+                    await _configurePin();
+                  } else {
+                    try {
+                      await ref.read(credentialVaultProvider).clearPin();
+                    } catch (_) {}
+                    notifier.setAppLockEnabled(false);
+                  }
+                },
+              ),
+              if (prefs.appLockEnabled) ...[
+                const Divider(indent: 48),
+                _SwitchOptionRow(
+                  icon: Icons.fingerprint_rounded,
+                  title: l10n.biometricTitle,
+                  value: prefs.biometricEnabled,
+                  onChanged: notifier.setBiometricEnabled,
+                ),
+              ],
+            ],
+          ),
+
+          // 4. Advanced Features
+          const _SettingsSectionHeader('高级功能'),
+          _GroupedInsetCard(
+            children: [
+              InkWell(
+                key: const Key('settings_gesture_entry'),
+                borderRadius: BorderRadius.circular(14),
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const GestureSettingsPage(),
+                    ),
+                  );
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 14,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.touch_app_outlined,
+                        size: 20,
+                        color: tokens.mutedText,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              '手势设置',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '竖屏 ${_gestureLabel(prefs.portraitGesturePreset)} · 全屏 ${_gestureLabel(prefs.landscapeGesturePreset)}',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: tokens.mutedText,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        color: tokens.mutedText,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Divider(
+                height: 1,
+                indent: 48,
+                color: tokens.hairlineSeparator,
+              ),
+              InkWell(
+                key: const Key('settings_video_fit_entry'),
+                borderRadius: BorderRadius.circular(14),
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const VideoFitSettingsPage(),
+                    ),
+                  );
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 14,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.aspect_ratio_rounded,
+                        size: 20,
+                        color: tokens.mutedText,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              '画面比例与铺满',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '竖屏 ${prefs.portraitVideoFit.label} · 全屏 ${prefs.landscapeVideoFit.label}',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: tokens.mutedText,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        color: tokens.mutedText,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Divider(
+                height: 1,
+                indent: 48,
+                color: tokens.hairlineSeparator,
+              ),
+              InkWell(
+                key: const Key('settings_network_cache_entry'),
+                borderRadius: BorderRadius.circular(14),
+                onTap: () async {
+                  await Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const NetworkCacheSettingsPage(),
+                    ),
+                  );
+                  await _refreshCacheSize();
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 14,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.cloud_download_outlined,
+                        size: 20,
+                        color: tokens.mutedText,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              '网络缓存设置',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              '已占用 ${_formatCacheSize(_networkCacheBytes)} · ${prefs.networkCacheStrategy.title} · ${prefs.networkCacheRetention.label}',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: tokens.mutedText,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        color: tokens.mutedText,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Divider(
+                height: 1,
+                indent: 48,
+                color: tokens.hairlineSeparator,
+              ),
+              InkWell(
+                key: const Key('settings_favorite_icon_entry'),
+                borderRadius: BorderRadius.circular(14),
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const FavoriteIconSettingsPage(),
+                    ),
+                  );
+                },
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 14,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.star_outline_rounded,
+                        size: 20,
+                        color: tokens.mutedText,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              '收藏图标样式',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              prefs.favoriteIconStyle.label,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: tokens.mutedText,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(
+                        Icons.chevron_right_rounded,
+                        color: tokens.mutedText,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Divider(
+                height: 1,
+                indent: 48,
+                color: tokens.hairlineSeparator,
+              ),
               _RadioOptionRow(
                 icon: Icons.restore_from_trash_outlined,
                 title: l10n.deleteMoveToTrashTitle,
@@ -384,7 +694,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 onTap: () =>
                     notifier.setDeleteBehavior(DeleteBehavior.moveToSwipeTrash),
               ),
-              const Divider(indent: 48),
+              Divider(
+                height: 1,
+                indent: 48,
+                color: tokens.hairlineSeparator,
+              ),
               _RadioOptionRow(
                 icon: Icons.delete_forever_outlined,
                 title: l10n.deletePermanentTitle,
@@ -394,7 +708,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 onTap: () => notifier
                     .setDeleteBehavior(DeleteBehavior.permanentWithConfirm),
               ),
-              const Divider(indent: 48),
+              Divider(
+                height: 1,
+                indent: 48,
+                color: tokens.hairlineSeparator,
+              ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 12, 14, 12),
                 child: Row(
@@ -446,54 +764,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   ],
                 ),
               ),
-            ],
-          ),
-
-          // 3. Privacy & Security
-          _SettingsSectionHeader(l10n.sectionPrivacy),
-          _GroupedInsetCard(
-            children: [
-              _SwitchOptionRow(
-                icon: Icons.blur_on_rounded,
-                title: l10n.privacyCurtainTitle,
-                subtitle: l10n.privacyCurtainSubtitle,
-                value: prefs.privacyCurtainEnabled,
-                onChanged: notifier.setPrivacyCurtainEnabled,
-              ),
-              const Divider(indent: 48),
-              _SwitchOptionRow(
-                icon: Icons.screen_lock_portrait_rounded,
-                title: l10n.secureScreenTitle,
-                subtitle: l10n.secureScreenSubtitle,
-                value: prefs.secureScreenEnabled,
-                onChanged: notifier.setSecureScreenEnabled,
-              ),
-              const Divider(indent: 48),
-              _SwitchOptionRow(
-                icon: Icons.pin_outlined,
-                title: l10n.appLockTitle,
-                subtitle: l10n.appLockSubtitle,
-                value: prefs.appLockEnabled,
-                onChanged: (enabled) async {
-                  if (enabled) {
-                    await _configurePin();
-                  } else {
-                    try {
-                      await ref.read(credentialVaultProvider).clearPin();
-                    } catch (_) {}
-                    notifier.setAppLockEnabled(false);
-                  }
-                },
-              ),
-              if (prefs.appLockEnabled) ...[
-                const Divider(indent: 48),
-                _SwitchOptionRow(
-                  icon: Icons.fingerprint_rounded,
-                  title: l10n.biometricTitle,
-                  value: prefs.biometricEnabled,
-                  onChanged: notifier.setBiometricEnabled,
-                ),
-              ],
             ],
           ),
 
@@ -606,11 +876,9 @@ class _GroupedInsetCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final tokens = AppThemeTokens.of(context);
-    return Container(
-      decoration: BoxDecoration(
-        color: tokens.cardBackground,
-        borderRadius: BorderRadius.circular(14),
-      ),
+    return Material(
+      color: tokens.cardBackground,
+      borderRadius: BorderRadius.circular(14),
       clipBehavior: Clip.antiAlias,
       child: Column(
         mainAxisSize: MainAxisSize.min,

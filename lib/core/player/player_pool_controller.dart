@@ -16,10 +16,12 @@ class PlayerPoolController {
   PlayerPoolController({
     required this.engine,
     required this.uriResolver,
+    this.preloadDelay = Duration.zero,
   });
 
   final VideoEngine engine;
   final PlayableUriResolver uriResolver;
+  final Duration preloadDelay;
 
   final Map<int, VideoPlayerHandle> _slots = {};
   final List<VideoPlayerHandle> _recycled = [];
@@ -87,10 +89,20 @@ class PlayerPoolController {
       await currentHandle.play();
     }
 
-    // 4. Silently preload next item (index + 1) paused & muted.
+    // 4. Silently preload next item (index + 1) paused & muted, optionally
+    // staggered so it does not compete with active stream startup over SMB.
     final nextIndex = index + 1;
     if (nextIndex < _items.length && !_slots.containsKey(nextIndex)) {
-      await _ensureLoaded(nextIndex, autoPlay: false);
+      if (preloadDelay > Duration.zero) {
+        unawaited(
+          Future<void>.delayed(preloadDelay, () async {
+            if (_disposed || _activeIndex != index) return;
+            await _ensureLoaded(nextIndex, autoPlay: false);
+          }),
+        );
+      } else {
+        await _ensureLoaded(nextIndex, autoPlay: false);
+      }
     }
   }
 

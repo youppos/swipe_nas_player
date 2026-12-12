@@ -26,10 +26,18 @@ class SmbStreamProxy {
 
   HttpServer? _server;
   String? _sessionToken;
+  final StreamController<int> _speedController =
+      StreamController<int>.broadcast();
+  Timer? _speedTimer;
+  int _bytesSinceLastTick = 0;
+  int _activeStreams = 0;
 
   bool get isRunning => _server != null;
   int? get port => _server?.port;
   String? get sessionToken => _sessionToken;
+
+  /// Emits real-time SMB proxy transfer speed in bytes/sec while streaming.
+  Stream<int> get speedBytesPerSecondStream => _speedController.stream;
 
   /// Starts the loopback HTTP server on an ephemeral port if not already running.
   Future<void> start() async {
@@ -41,12 +49,34 @@ class SmbStreamProxy {
 
   /// Stops the HTTP server cleanly.
   Future<void> stop() async {
+    _speedTimer?.cancel();
+    _speedTimer = null;
+    _bytesSinceLastTick = 0;
+    _activeStreams = 0;
+    if (!_speedController.isClosed) {
+      _speedController.add(0);
+    }
     final server = _server;
     _server = null;
     _sessionToken = null;
     if (server != null) {
       await server.close(force: true);
     }
+  }
+
+  void _ensureSpeedTimer() {
+    if (_speedTimer != null) return;
+    _speedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      final bps = _bytesSinceLastTick;
+      _bytesSinceLastTick = 0;
+      if (!_speedController.isClosed) {
+        _speedController.add(bps);
+      }
+      if (_activeStreams <= 0 && bps == 0) {
+        _speedTimer?.cancel();
+        _speedTimer = null;
+      }
+    });
   }
 
   /// Builds an authenticated loopback URL for the given [sourceId] and [relativePath].
@@ -176,21 +206,43 @@ class SmbStreamProxy {
     Stream<List<int>> source,
     HttpResponse response,
   ) async {
+    _activeStreams++;
+    _ensureSpeedTimer();
     final subscription = source.listen(
-      response.add,
+      (chunk) {
+        _bytesSinceLastTick += chunk.length;
+        response.add(chunk);
+      },
       cancelOnError: true,
+    );
+    var clientClosed = false;
+    unawaited(
+      response.done.then<void>(
+        (_) {
+          clientClosed = true;
+          return subscription.cancel();
+        },
+        onError: (_) {
+          clientClosed = true;
+          return subscription.cancel();
+        },
+      ),
     );
     try {
       await subscription.asFuture<void>();
-      await response.flush();
-      await response.close();
+      if (!clientClosed) {
+        await response.flush();
+        await response.close();
+      }
     } on SocketException {
       await subscription.cancel();
     } on HttpException {
       await subscription.cancel();
     } catch (_) {
       await subscription.cancel();
-      rethrow;
+      if (!clientClosed) rethrow;
+    } finally {
+      _activeStreams = (_activeStreams - 1).clamp(0, 1 << 20);
     }
   }
 

@@ -1,0 +1,384 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:swipe_nas_player/app.dart';
+import 'package:swipe_nas_player/core/l10n/app_localizations.dart';
+import 'package:swipe_nas_player/core/models/media_item.dart';
+import 'package:swipe_nas_player/core/models/source_config.dart';
+import 'package:swipe_nas_player/core/player/video_engine.dart';
+import 'package:swipe_nas_player/core/providers/app_providers.dart';
+import 'package:swipe_nas_player/core/storage/in_memory_media_stats_repository.dart';
+import 'package:swipe_nas_player/core/theme/app_themes.dart';
+import 'package:swipe_nas_player/core/thumbnails/thumbnail_service.dart';
+import 'package:swipe_nas_player/features/library/library_page.dart';
+import 'package:swipe_nas_player/features/library/widgets/add_source_dialog.dart';
+import 'package:swipe_nas_player/features/library/widgets/folder_browser_view.dart';
+
+class _NoopThumbnailService extends Fake implements ThumbnailService {
+  @override
+  Future<String?> getCachedPath(String itemId) async => null;
+
+  @override
+  Future<String?> requestThumbnail(
+    MediaItem item,
+    ThumbnailUriResolver uriResolver,
+  ) async =>
+      null;
+
+  @override
+  void cancelPending(String itemId) {}
+
+  @override
+  Future<int> getCacheSizeBytes() async => 0;
+
+  @override
+  Future<void> clearCache() async {}
+
+  @override
+  Future<void> dispose() async {}
+}
+
+class _NoopVideoPlayerHandle extends Fake implements VideoPlayerHandle {
+  @override
+  Duration currentPosition = Duration.zero;
+  @override
+  Duration currentDuration = Duration.zero;
+  @override
+  Duration currentBuffer = Duration.zero;
+  @override
+  int get videoWidth => 0;
+  @override
+  int get videoHeight => 0;
+  @override
+  bool get isPlaying => false;
+  @override
+  bool get isDisposed => true;
+  @override
+  Stream<Duration> get positionStream => const Stream.empty();
+  @override
+  Stream<Duration> get durationStream => const Stream.empty();
+  @override
+  Stream<Duration> get bufferStream => const Stream.empty();
+  @override
+  Stream<({int width, int height})> get videoSizeStream =>
+      const Stream.empty();
+  @override
+  Stream<bool> get playingStream => const Stream.empty();
+  @override
+  Stream<bool> get bufferingStream => const Stream.empty();
+  @override
+  Stream<bool> get completedStream => const Stream.empty();
+  @override
+  Future<void> open(Uri uri, {bool play = false}) async {}
+  @override
+  Future<void> play() async {}
+  @override
+  Future<void> pause() async {}
+  @override
+  Future<void> stop() async {}
+  @override
+  Future<void> seek(Duration position) async {}
+  @override
+  Future<void> setVolume(double volume) async {}
+  @override
+  Future<void> setRate(double rate) async {}
+  @override
+  Widget buildVideoWidget({BoxFit fit = BoxFit.contain}) =>
+      const SizedBox.shrink();
+  @override
+  Future<void> dispose() async {}
+}
+
+class _NoopVideoEngine implements VideoEngine {
+  @override
+  Future<VideoPlayerHandle> createPlayer() async => _NoopVideoPlayerHandle();
+}
+
+void main() {
+  group('buildDirectorySlice', () {
+    const items = [
+      MediaItem(
+        id: '1',
+        sourceId: 'local_1',
+        sourceType: MediaSourceType.local,
+        relativePath: 'DCIM/Camera/clip1.mp4',
+        title: 'clip1',
+        uri: 'file:///DCIM/Camera/clip1.mp4',
+        sizeBytes: 1024,
+      ),
+      MediaItem(
+        id: '2',
+        sourceId: 'local_1',
+        sourceType: MediaSourceType.local,
+        relativePath: r'DCIM\Screenshots\clip2.mp4',
+        title: 'clip2',
+        uri: 'file:///DCIM/Screenshots/clip2.mp4',
+        sizeBytes: 2048,
+      ),
+      MediaItem(
+        id: '3',
+        sourceId: 'local_1',
+        sourceType: MediaSourceType.local,
+        relativePath: 'WeiXin/wx1.mp4',
+        title: 'wx1',
+        uri: 'file:///WeiXin/wx1.mp4',
+        sizeBytes: 512,
+      ),
+      MediaItem(
+        id: '4',
+        sourceId: 'local_1',
+        sourceType: MediaSourceType.local,
+        relativePath: 'root_video.mp4',
+        title: 'root_video',
+        uri: 'file:///root_video.mp4',
+        sizeBytes: 256,
+      ),
+    ];
+
+    test('slices root folders and direct root files accurately', () {
+      final rootSlice = buildDirectorySlice(items, '');
+      expect(rootSlice.folders.map((f) => f.name).toList(), ['DCIM', 'WeiXin']);
+      expect(rootSlice.folders.first.videoCount, 2);
+      expect(rootSlice.folders.first.subfolderCount, 2);
+      expect(rootSlice.folders.last.videoCount, 1);
+      expect(rootSlice.directFiles.map((e) => e.id).toList(), ['4']);
+
+      final dcimSlice = buildDirectorySlice(items, 'DCIM');
+      expect(
+        dcimSlice.folders.map((f) => f.name).toList(),
+        ['Camera', 'Screenshots'],
+      );
+      expect(dcimSlice.directFiles, isEmpty);
+
+      final cameraSlice = buildDirectorySlice(items, 'DCIM/Camera');
+      expect(cameraSlice.folders, isEmpty);
+      expect(cameraSlice.directFiles.map((e) => e.id).toList(), ['1']);
+    });
+  });
+
+  testWidgets(
+    'NavigationBar exposes 4 tabs (Feed, Local, Network, Settings)',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            mediaStatsRepositoryProvider.overrideWithValue(
+              InMemoryMediaStatsRepository(),
+            ),
+          ],
+          child: const SwipeNasPlayerApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final navBar = tester.widget<NavigationBar>(find.byType(NavigationBar));
+      expect(navBar.destinations.length, 4);
+    },
+  );
+
+  testWidgets(
+    'Local Library defaults to folder hierarchy, navigates into subfolder, and toggles to waterfall',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final repo = InMemoryMediaStatsRepository();
+      await repo.upsertSource(
+        SourceConfig(
+          id: 'local_1',
+          name: '本机媒体库',
+          type: MediaSourceType.local,
+          rootPath: 'mediastore://all',
+          createdAt: DateTime(2026, 12, 1),
+        ),
+      );
+      await repo.upsertDiscoveredItems(const [
+        MediaItem(
+          id: 'v1',
+          sourceId: 'local_1',
+          sourceType: MediaSourceType.local,
+          relativePath: 'WeiXin/wx_video.mp4',
+          title: '微信视频1',
+          uri: '/WeiXin/wx_video.mp4',
+          sizeBytes: 4 * 1024 * 1024,
+        ),
+        MediaItem(
+          id: 'v2',
+          sourceId: 'local_1',
+          sourceType: MediaSourceType.local,
+          relativePath: 'Camera/cam_video.mp4',
+          title: '相机视频1',
+          uri: 'file:///Camera/cam_video.mp4',
+          sizeBytes: 6 * 1024 * 1024,
+        ),
+      ]);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            mediaStatsRepositoryProvider.overrideWithValue(repo),
+            thumbnailServiceProvider.overrideWithValue(_NoopThumbnailService()),
+          ],
+          child: MaterialApp(
+            theme: buildAppTheme(AppThemePreset.iosDark),
+            locale: const Locale('zh'),
+            supportedLocales: AppLocalizations.supportedLocales,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            home: const LibraryPage(scope: LibraryScope.local),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('WeiXin'), findsOneWidget);
+      expect(find.text('Camera'), findsOneWidget);
+      expect(find.byType(IosFolderIcon), findsNWidgets(2));
+      expect(find.text('微信视频1'), findsNothing);
+
+      // Enter WeiXin folder
+      await tester.tap(find.text('WeiXin'));
+      await tester.pumpAndSettle();
+      expect(find.text('微信视频1'), findsOneWidget);
+      expect(find.text('相机视频1'), findsNothing);
+
+      // Toggle to waterfall mode -> shows all local videos flat
+      await tester.tap(find.byKey(const Key('library_browse_mode_toggle')));
+      await tester.pumpAndSettle();
+      expect(find.text('微信视频1'), findsOneWidget);
+      expect(find.text('相机视频1'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'AddSourceDialog supports editing existing SMB source and preserves password when blank',
+    (WidgetTester tester) async {
+      final existing = SourceConfig(
+        id: 'smb_1',
+        name: '客厅 NAS',
+        type: MediaSourceType.smb,
+        host: '192.168.1.50',
+        port: 445,
+        shareName: 'videos',
+        rootPath: '/shorts',
+        username: 'admin',
+        domain: 'WORKGROUP',
+        createdAt: DateTime(2026, 12, 1),
+      );
+
+      AddSourceResult? submitted;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async {
+                  submitted = await showDialog<AddSourceResult>(
+                    context: context,
+                    builder: (_) => AddSourceDialog(initialConfig: existing),
+                  );
+                },
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('编辑网络资源'), findsOneWidget);
+      expect(find.text('客厅 NAS'), findsOneWidget);
+      expect(find.text('192.168.1.50'), findsOneWidget);
+      expect(find.text('videos'), findsOneWidget);
+
+      await tester.enterText(
+        find.widgetWithText(TextField, '客厅 NAS'),
+        '书房 NAS',
+      );
+      await tester.tap(find.text('保存并扫描'));
+      await tester.pumpAndSettle();
+
+      expect(submitted, isNotNull);
+      expect(submitted!.config.id, 'smb_1');
+      expect(submitted!.config.name, '书房 NAS');
+      expect(submitted!.config.host, '192.168.1.50');
+      expect(submitted!.password, isNull);
+    },
+  );
+
+  testWidgets(
+    'Opening video from Library into Feed returns to originating Library tab & folder on Back',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(400, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final repo = InMemoryMediaStatsRepository();
+      await repo.upsertSource(
+        SourceConfig(
+          id: 'local_1',
+          name: '本机媒体库',
+          type: MediaSourceType.local,
+          rootPath: 'mediastore://all',
+          createdAt: DateTime(2026, 12, 1),
+        ),
+      );
+      await repo.upsertDiscoveredItems(const [
+        MediaItem(
+          id: 'v1',
+          sourceId: 'local_1',
+          sourceType: MediaSourceType.local,
+          relativePath: 'WeiXin/wx_video.mp4',
+          title: '微信视频1',
+          uri: '/WeiXin/wx_video.mp4',
+          sizeBytes: 4 * 1024 * 1024,
+        ),
+      ]);
+
+      final container = ProviderContainer(
+        overrides: [
+          mediaStatsRepositoryProvider.overrideWithValue(repo),
+          thumbnailServiceProvider.overrideWithValue(_NoopThumbnailService()),
+          videoEngineProvider.overrideWithValue(_NoopVideoEngine()),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const SwipeNasPlayerApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Starts on Local Library (tab 1), enter WeiXin folder, tap video -> Feed (tab 0)
+      expect(container.read(navigationTabProvider), 1);
+      await tester.tap(find.text('WeiXin'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('微信视频1'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(container.read(navigationTabProvider), 0);
+      expect(container.read(feedReturnTabProvider), 1);
+      expect(find.byKey(const Key('feed_return_to_library_button')), findsOneWidget);
+
+      // System back returns to Local Library (tab 1) and preserves WeiXin folder
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+
+      expect(container.read(navigationTabProvider), 1);
+      expect(container.read(feedReturnTabProvider), isNull);
+      expect(find.text('微信视频1'), findsOneWidget);
+    },
+  );
+}

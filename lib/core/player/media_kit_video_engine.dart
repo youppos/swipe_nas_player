@@ -51,6 +51,9 @@ class _MediaKitPlayerHandle implements VideoPlayerHandle {
   @override
   Duration get currentDuration => _player.state.duration;
 
+  @override
+  Duration get currentBuffer => _player.state.buffer;
+
   ({int width, int height}) _currentOrientedSize([VideoParams? params]) {
     final p = params ?? _player.state.videoParams;
     final rawW = p.dw ?? p.w ?? _player.state.width ?? 0;
@@ -84,6 +87,9 @@ class _MediaKitPlayerHandle implements VideoPlayerHandle {
 
   @override
   Stream<Duration> get durationStream => _player.stream.duration;
+
+  @override
+  Stream<Duration> get bufferStream => _player.stream.buffer;
 
   @override
   Stream<({int width, int height})> get videoSizeStream =>

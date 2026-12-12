@@ -71,8 +71,11 @@ abstract interface class MediaStatsRepository {
   });
 
   /// Collects all non-empty tags from non-trashed items (optionally filtered
-  /// by [sourceId]), deduplicated and sorted alphabetically.
-  Future<List<String>> getAllTags({String? sourceId});
+  /// by [sourceId] or [sourceType]), deduplicated and sorted alphabetically.
+  Future<List<String>> getAllTags({
+    String? sourceId,
+    MediaSourceType? sourceType,
+  });
 
   /// Updates Phase 2 local-AI summary and tags for [itemId].
   Future<void> updateAiMetadata({
@@ -88,6 +91,7 @@ abstract interface class MediaStatsRepository {
   /// and sort filters.
   Future<List<MediaItem>> queryLibrary({
     String? sourceId,
+    MediaSourceType? sourceType,
     LibrarySort sort = LibrarySort.newestAdded,
     bool favoritesOnly = false,
     bool trashedOnly = false,

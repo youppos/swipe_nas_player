@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/l10n/app_localizations.dart';
+import '../../../core/providers/app_providers.dart';
 import '../feed_controller.dart';
 
 /// Standard discrete playback speed presets shown in the long-press menu.
@@ -26,6 +27,10 @@ Future<void> showPlaybackOptionsSheet({
   required VoidCallback onToggleDislikeTap,
   required List<String> currentTags,
   required VoidCallback onEditTagsTap,
+  VideoFitMode? currentFit,
+  ValueChanged<VideoFitMode>? onSelectFit,
+  bool? isNetworkCached,
+  VoidCallback? onToggleNetworkCacheTap,
 }) {
   return showModalBottomSheet<void>(
     context: context,
@@ -49,6 +54,10 @@ Future<void> showPlaybackOptionsSheet({
       onToggleDislikeTap: onToggleDislikeTap,
       currentTags: currentTags,
       onEditTagsTap: onEditTagsTap,
+      currentFit: currentFit,
+      onSelectFit: onSelectFit,
+      isNetworkCached: isNetworkCached,
+      onToggleNetworkCacheTap: onToggleNetworkCacheTap,
     ),
   );
 }
@@ -72,6 +81,10 @@ class _PlaybackOptionsSheet extends StatefulWidget {
     required this.onToggleDislikeTap,
     required this.currentTags,
     required this.onEditTagsTap,
+    this.currentFit,
+    this.onSelectFit,
+    this.isNetworkCached,
+    this.onToggleNetworkCacheTap,
   });
 
   final BuildContext sheetContext;
@@ -91,6 +104,10 @@ class _PlaybackOptionsSheet extends StatefulWidget {
   final VoidCallback onToggleDislikeTap;
   final List<String> currentTags;
   final VoidCallback onEditTagsTap;
+  final VideoFitMode? currentFit;
+  final ValueChanged<VideoFitMode>? onSelectFit;
+  final bool? isNetworkCached;
+  final VoidCallback? onToggleNetworkCacheTap;
 
   @override
   State<_PlaybackOptionsSheet> createState() => _PlaybackOptionsSheetState();
@@ -102,6 +119,7 @@ class _PlaybackOptionsSheetState extends State<_PlaybackOptionsSheet> {
   late bool _audioOnly;
   late bool _clearScreen;
   late bool _autoPlay;
+  VideoFitMode? _selectedFit;
 
   @override
   void initState() {
@@ -111,6 +129,7 @@ class _PlaybackOptionsSheetState extends State<_PlaybackOptionsSheet> {
     _audioOnly = widget.isAudioOnly;
     _clearScreen = widget.isClearScreen;
     _autoPlay = widget.isAutoPlayNext;
+    _selectedFit = widget.currentFit;
   }
 
   @override
@@ -171,6 +190,27 @@ class _PlaybackOptionsSheetState extends State<_PlaybackOptionsSheet> {
                       widget.onEditTagsTap();
                     },
                   ),
+                  if (widget.isNetworkCached != null &&
+                      widget.onToggleNetworkCacheTap != null) ...[
+                    const Divider(height: 1, color: Colors.white12),
+                    _SheetActionRow(
+                      key: const Key('playback_options_network_cache'),
+                      icon: widget.isNetworkCached!
+                          ? Icons.cloud_done_rounded
+                          : Icons.cloud_download_outlined,
+                      iconColor: widget.isNetworkCached!
+                          ? Colors.lightGreenAccent
+                          : null,
+                      title: widget.isNetworkCached!
+                          ? '已缓存到本地 · 删除缓存'
+                          : '缓存到本地',
+                      trailingText: widget.isNetworkCached! ? '已缓存' : null,
+                      onTap: () {
+                        Navigator.of(widget.sheetContext).pop();
+                        widget.onToggleNetworkCacheTap!();
+                      },
+                    ),
+                  ],
                   const Divider(height: 1, color: Colors.white12),
                   _SheetActionRow(
                     icon: Icons.delete_outline_rounded,
@@ -243,6 +283,55 @@ class _PlaybackOptionsSheetState extends State<_PlaybackOptionsSheet> {
                     ),
                   ),
                   const Divider(height: 1, color: Colors.white12),
+                  if (widget.onSelectFit != null && _selectedFit != null) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Row(
+                            children: [
+                              Icon(
+                                Icons.aspect_ratio_rounded,
+                                color: Colors.white,
+                                size: 20,
+                              ),
+                              SizedBox(width: 10),
+                              Text(
+                                '画面比例',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: [
+                                for (final mode in VideoFitMode.values)
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 8),
+                                    child: _SheetOptionPill(
+                                      label: mode.label,
+                                      selected: _selectedFit == mode,
+                                      onTap: () {
+                                        setState(() => _selectedFit = mode);
+                                        widget.onSelectFit!(mode);
+                                      },
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(height: 1, color: Colors.white12),
+                  ],
                   // Playback mode selector row
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
@@ -454,6 +543,7 @@ class _SheetOptionPill extends StatelessWidget {
 
 class _SheetActionRow extends StatelessWidget {
   const _SheetActionRow({
+    super.key,
     required this.icon,
     required this.title,
     this.iconColor,

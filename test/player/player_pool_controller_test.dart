@@ -20,6 +20,8 @@ class FakePlayerHandle implements VideoPlayerHandle {
   @override
   Duration currentDuration = const Duration(seconds: 60);
   @override
+  Duration currentBuffer = Duration.zero;
+  @override
   int get videoWidth => 1920;
   @override
   int get videoHeight => 1080;
@@ -33,6 +35,8 @@ class FakePlayerHandle implements VideoPlayerHandle {
   Stream<Duration> get positionStream => const Stream.empty();
   @override
   Stream<Duration> get durationStream => const Stream.empty();
+  @override
+  Stream<Duration> get bufferStream => const Stream.empty();
   @override
   Stream<({int width, int height})> get videoSizeStream =>
       const Stream.empty();

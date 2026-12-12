@@ -1,3 +1,4 @@
+import '../models/media_item.dart';
 import '../models/source_config.dart';
 import '../privacy/credential_vault.dart';
 import 'media_source.dart';
@@ -9,9 +10,18 @@ class MediaSourceRegistry {
 
   final Map<String, MediaSource> _instances = {};
 
+  /// Web preview does not use the SMB stream proxy.
+  Stream<int> get streamSpeedBytesPerSecond => const Stream<int>.empty();
+
   Future<MediaSource> getOrCreate(SourceConfig config) async {
     return _instances.putIfAbsent(config.id, () => MockWebSource(config));
   }
+
+  Future<Stream<List<int>>?> openDownloadStream(
+    SourceConfig config,
+    MediaItem item,
+  ) async =>
+      null;
 
   Future<void> remove(String sourceId) async {
     final instance = _instances.remove(sourceId);

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/providers/app_providers.dart';
+
 /// Fullscreen TikTok-style gesture overlay supporting:
 /// - Single tap: toggle play/pause with transient center icon.
 /// - Double tap: toggle favorite with heart burst animation.
@@ -18,6 +20,11 @@ class SwipeGestureOverlay extends StatefulWidget {
     required this.onDoubleTapFavorite,
     required this.onSeek,
     this.onLongPressMenu,
+    this.gesturePreset = GesturePreset.classicSwipe,
+    this.longPressSpeed = 2.0,
+    this.onToggleControls,
+    this.onHoldSpeedStart,
+    this.onHoldSpeedEnd,
   });
 
   final Widget child;
@@ -28,6 +35,11 @@ class SwipeGestureOverlay extends StatefulWidget {
   final VoidCallback onDoubleTapFavorite;
   final ValueChanged<Duration> onSeek;
   final VoidCallback? onLongPressMenu;
+  final GesturePreset gesturePreset;
+  final double longPressSpeed;
+  final VoidCallback? onToggleControls;
+  final VoidCallback? onHoldSpeedStart;
+  final VoidCallback? onHoldSpeedEnd;
 
   @override
   State<SwipeGestureOverlay> createState() => _SwipeGestureOverlayState();
@@ -39,6 +51,7 @@ class _SwipeGestureOverlayState extends State<SwipeGestureOverlay> {
   int _seekDeltaSeconds = 0;
 
   bool _showHeartBurst = false;
+  bool _isHoldSpeeding = false;
 
   void _handleHorizontalDragStart(DragStartDetails details) {
     setState(() {
@@ -91,18 +104,41 @@ class _SwipeGestureOverlayState extends State<SwipeGestureOverlay> {
 
   @override
   Widget build(BuildContext context) {
+    final isDouyin = widget.gesturePreset == GesturePreset.douyinSelected;
     return LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
         return GestureDetector(
           key: const Key('swipe_gesture_detector'),
           behavior: HitTestBehavior.opaque,
-          onTap: widget.onTogglePlayPause,
-          onDoubleTap: _handleDoubleTap,
+          onTap: isDouyin ? widget.onToggleControls : widget.onTogglePlayPause,
+          onDoubleTap: isDouyin ? widget.onTogglePlayPause : _handleDoubleTap,
           onHorizontalDragStart: _handleHorizontalDragStart,
           onHorizontalDragUpdate: (d) => _handleHorizontalDragUpdate(d, width),
           onHorizontalDragEnd: _handleHorizontalDragEnd,
-          onLongPress: widget.onLongPressMenu,
+          onLongPress: isDouyin ? null : widget.onLongPressMenu,
+          onLongPressStart: isDouyin
+              ? (_) {
+                  setState(() => _isHoldSpeeding = true);
+                  widget.onHoldSpeedStart?.call();
+                }
+              : null,
+          onLongPressEnd: isDouyin
+              ? (_) {
+                  if (_isHoldSpeeding) {
+                    setState(() => _isHoldSpeeding = false);
+                    widget.onHoldSpeedEnd?.call();
+                  }
+                }
+              : null,
+          onLongPressCancel: isDouyin
+              ? () {
+                  if (_isHoldSpeeding) {
+                    setState(() => _isHoldSpeeding = false);
+                    widget.onHoldSpeedEnd?.call();
+                  }
+                }
+              : null,
           child: Stack(
             fit: StackFit.expand,
             children: [
@@ -112,6 +148,33 @@ class _SwipeGestureOverlayState extends State<SwipeGestureOverlay> {
                 panEnabled: true,
                 child: widget.child,
               ),
+              if (_isHoldSpeeding)
+                Positioned(
+                  top: 36,
+                  left: 0,
+                  right: 0,
+                  child: Center(
+                    child: Container(
+                      key: const Key('hold_speed_hud'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.7),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
+                        '⚡ ${widget.longPressSpeed}x 倍速播放中',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               if (!widget.isPlaying && !_isSeeking)
                 Center(
                   child: Container(

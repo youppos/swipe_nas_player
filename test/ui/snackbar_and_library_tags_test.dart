@@ -21,6 +21,8 @@ class _NoopVideoPlayerHandle implements VideoPlayerHandle {
   @override
   Duration currentDuration = Duration.zero;
   @override
+  Duration currentBuffer = Duration.zero;
+  @override
   int get videoWidth => 0;
   @override
   int get videoHeight => 0;
@@ -32,6 +34,8 @@ class _NoopVideoPlayerHandle implements VideoPlayerHandle {
   Stream<Duration> get positionStream => const Stream.empty();
   @override
   Stream<Duration> get durationStream => const Stream.empty();
+  @override
+  Stream<Duration> get bufferStream => const Stream.empty();
   @override
   Stream<({int width, int height})> get videoSizeStream =>
       const Stream.empty();

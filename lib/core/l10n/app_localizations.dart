@@ -812,6 +812,8 @@ class AppLocalizations {
 
   String get tabFeed => _tr('tabFeed');
   String get tabLibrary => _tr('tabLibrary');
+  String get tabLocalLibrary => _tr('tabLocalLibrary');
+  String get tabNetworkLibrary => _tr('tabNetworkLibrary');
   String get tabSettings => _tr('tabSettings');
 
   // Settings
@@ -882,6 +884,8 @@ class AppLocalizations {
 
   // Library
   String get libraryTitle => _tr('libraryTitle');
+  String get localLibraryTitle => _tr('localLibraryTitle');
+  String get networkLibraryTitle => _tr('networkLibraryTitle');
   String get allSources => _tr('allSources');
   String get filterAll => _tr('filterAll');
   String get filterFavorites => _tr('filterFavorites');
@@ -936,6 +940,8 @@ const Map<String, Map<String, String>> _localizedStrings = {
   'zh': {
     'tabFeed': '刷片',
     'tabLibrary': '媒体库',
+    'tabLocalLibrary': '本地库',
+    'tabNetworkLibrary': '网络库',
     'tabSettings': '设置',
     'settingsTitle': '设置',
     'sectionAppearanceLanguage': '外观与语言',
@@ -994,6 +1000,8 @@ const Map<String, Map<String, String>> _localizedStrings = {
     'goToLibrary': '前往媒体库',
     'viewsUnit': '次',
     'libraryTitle': '媒体库',
+    'localLibraryTitle': '本地库',
+    'networkLibraryTitle': '网络库',
     'allSources': '全部源',
     'filterAll': '全部',
     'filterFavorites': '收藏',
@@ -1098,6 +1106,8 @@ const Map<String, Map<String, String>> _localizedStrings = {
   'en': {
     'tabFeed': 'Feed',
     'tabLibrary': 'Library',
+    'tabLocalLibrary': 'Local',
+    'tabNetworkLibrary': 'Network',
     'tabSettings': 'Settings',
     'settingsTitle': 'Settings',
     'sectionAppearanceLanguage': 'Appearance & Language',
@@ -1160,6 +1170,8 @@ const Map<String, Map<String, String>> _localizedStrings = {
     'goToLibrary': 'Open Library',
     'viewsUnit': 'views',
     'libraryTitle': 'Library',
+    'localLibraryTitle': 'Local Library',
+    'networkLibraryTitle': 'Network Library',
     'allSources': 'All Sources',
     'filterAll': 'All',
     'filterFavorites': 'Saved',

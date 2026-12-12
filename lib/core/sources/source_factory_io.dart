@@ -19,6 +19,9 @@ class MediaSourceRegistry {
   late final SmbStreamProxy _proxy;
   final Map<String, MediaSource> _instances = {};
 
+  /// Real-time SMB proxy transfer speed in bytes/sec.
+  Stream<int> get streamSpeedBytesPerSecond => _proxy.speedBytesPerSecondStream;
+
   Future<MediaSource> getOrCreate(SourceConfig config) async {
     final existing = _instances[config.id];
     if (existing != null) return existing;
@@ -50,6 +53,22 @@ class MediaSourceRegistry {
       return source.openByteSource(relativePath);
     }
     return null;
+  }
+
+  /// Opens a sequential byte stream for [item] if it belongs to an SMB source,
+  /// enabling background disk caching without exposing `dart:io` to UI layers.
+  Future<Stream<List<int>>?> openDownloadStream(
+    SourceConfig config,
+    MediaItem item,
+  ) async {
+    if (config.type != MediaSourceType.smb) return null;
+    final source = await getOrCreate(config);
+    if (source is! SmbMediaSource) return null;
+    final byteSource = await source.openByteSource(item.relativePath);
+    if (byteSource == null) return null;
+    final length = await byteSource.getLength();
+    if (length <= 0) return null;
+    return byteSource.openRange(0, length);
   }
 
   Future<void> remove(String sourceId) async {

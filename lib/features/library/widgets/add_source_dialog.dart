@@ -7,34 +7,65 @@ import '../../../core/models/source_config.dart';
 import '../../../core/sources/media_source.dart';
 
 /// Result returned when the user submits [AddSourceDialog].
+///
+/// When editing an existing SMB source, [password] is `null` if the user left
+/// the password field blank (meaning keep the existing saved password).
 class AddSourceResult {
   const AddSourceResult({
     required this.config,
-    this.password = '',
+    this.password,
   });
 
   final SourceConfig config;
-  final String password;
+  final String? password;
 }
 
-/// Dialog allowing users to add either a Local Directory or an SMB v2/v3 share.
+/// Dialog allowing users to add or edit a Local Directory or an SMB v2/v3 share.
 class AddSourceDialog extends StatefulWidget {
-  const AddSourceDialog({super.key});
+  const AddSourceDialog({
+    super.key,
+    this.initialConfig,
+    this.defaultType = MediaSourceType.local,
+    this.lockType = false,
+  });
+
+  final SourceConfig? initialConfig;
+  final MediaSourceType defaultType;
+  final bool lockType;
 
   @override
   State<AddSourceDialog> createState() => _AddSourceDialogState();
 }
 
 class _AddSourceDialogState extends State<AddSourceDialog> {
-  MediaSourceType _type = MediaSourceType.local;
-  final _nameCtrl = TextEditingController();
-  final _pathCtrl = TextEditingController();
-  final _hostCtrl = TextEditingController();
-  final _portCtrl = TextEditingController(text: '445');
-  final _shareCtrl = TextEditingController();
-  final _userCtrl = TextEditingController();
+  late MediaSourceType _type;
+  late final TextEditingController _nameCtrl;
+  late final TextEditingController _pathCtrl;
+  late final TextEditingController _hostCtrl;
+  late final TextEditingController _portCtrl;
+  late final TextEditingController _shareCtrl;
+  late final TextEditingController _userCtrl;
   final _passCtrl = TextEditingController();
-  final _domainCtrl = TextEditingController();
+  late final TextEditingController _domainCtrl;
+
+  bool get _isEditing => widget.initialConfig != null;
+
+  @override
+  void initState() {
+    super.initState();
+    final cfg = widget.initialConfig;
+    _type = cfg?.type ??
+        (widget.defaultType == MediaSourceType.smb
+            ? MediaSourceType.smb
+            : MediaSourceType.local);
+    _nameCtrl = TextEditingController(text: cfg?.name ?? '');
+    _pathCtrl = TextEditingController(text: cfg?.rootPath ?? '');
+    _hostCtrl = TextEditingController(text: cfg?.host ?? '');
+    _portCtrl = TextEditingController(text: '${cfg?.port ?? 445}');
+    _shareCtrl = TextEditingController(text: cfg?.shareName ?? '');
+    _userCtrl = TextEditingController(text: cfg?.username ?? '');
+    _domainCtrl = TextEditingController(text: cfg?.domain ?? '');
+  }
 
   @override
   void dispose() {
@@ -96,7 +127,9 @@ class _AddSourceDialogState extends State<AddSourceDialog> {
   }
 
   void _submit() {
-    final nowId = 'src_${DateTime.now().millisecondsSinceEpoch}';
+    final existing = widget.initialConfig;
+    final sourceId = existing?.id ?? 'src_${DateTime.now().millisecondsSinceEpoch}';
+    final createdAt = existing?.createdAt ?? DateTime.now();
     if (_type == MediaSourceType.local) {
       final path = _pathCtrl.text.trim();
       if (path.isEmpty) return;
@@ -104,11 +137,11 @@ class _AddSourceDialogState extends State<AddSourceDialog> {
       Navigator.of(context).pop(
         AddSourceResult(
           config: SourceConfig(
-            id: nowId,
+            id: sourceId,
             name: name,
             type: MediaSourceType.local,
             rootPath: path,
-            createdAt: DateTime.now(),
+            createdAt: createdAt,
           ),
         ),
       );
@@ -120,10 +153,11 @@ class _AddSourceDialogState extends State<AddSourceDialog> {
     if (host.isEmpty || share.isEmpty) return;
     final name = _nameCtrl.text.trim().isEmpty ? '$host/$share' : _nameCtrl.text.trim();
     final port = int.tryParse(_portCtrl.text.trim()) ?? 445;
+    final enteredPass = _passCtrl.text;
     Navigator.of(context).pop(
       AddSourceResult(
         config: SourceConfig(
-          id: nowId,
+          id: sourceId,
           name: name,
           type: MediaSourceType.smb,
           host: host,
@@ -132,17 +166,22 @@ class _AddSourceDialogState extends State<AddSourceDialog> {
           rootPath: _pathCtrl.text.trim(),
           username: _userCtrl.text.trim(),
           domain: _domainCtrl.text.trim(),
-          createdAt: DateTime.now(),
+          createdAt: createdAt,
         ),
-        password: _passCtrl.text,
+        password: _isEditing && enteredPass.isEmpty ? null : enteredPass,
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final dialogTitle = _isEditing
+        ? (_type == MediaSourceType.local ? '编辑本地目录' : '编辑网络资源')
+        : (widget.lockType
+            ? (_type == MediaSourceType.local ? '添加本地目录' : '添加网络资源')
+            : '添加数据源');
     return AlertDialog(
-      title: const Text('添加数据源'),
+      title: Text(dialogTitle),
       content: SingleChildScrollView(
         child: SizedBox(
           width: 420,
@@ -150,23 +189,25 @@ class _AddSourceDialogState extends State<AddSourceDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              SegmentedButton<MediaSourceType>(
-                segments: const [
-                  ButtonSegment(
-                    value: MediaSourceType.local,
-                    icon: Icon(Icons.folder_outlined),
-                    label: Text('本地文件夹'),
-                  ),
-                  ButtonSegment(
-                    value: MediaSourceType.smb,
-                    icon: Icon(Icons.dns_outlined),
-                    label: Text('SMB / NAS'),
-                  ),
-                ],
-                selected: {_type},
-                onSelectionChanged: (sel) => setState(() => _type = sel.first),
-              ),
-              const SizedBox(height: 16),
+              if (!widget.lockType && !_isEditing) ...[
+                SegmentedButton<MediaSourceType>(
+                  segments: const [
+                    ButtonSegment(
+                      value: MediaSourceType.local,
+                      icon: Icon(Icons.folder_outlined),
+                      label: Text('本地文件夹'),
+                    ),
+                    ButtonSegment(
+                      value: MediaSourceType.smb,
+                      icon: Icon(Icons.dns_outlined),
+                      label: Text('SMB / NAS'),
+                    ),
+                  ],
+                  selected: {_type},
+                  onSelectionChanged: (sel) => setState(() => _type = sel.first),
+                ),
+                const SizedBox(height: 16),
+              ],
               TextField(
                 controller: _nameCtrl,
                 decoration: const InputDecoration(
@@ -304,9 +345,10 @@ class _AddSourceDialogState extends State<AddSourceDialog> {
                       child: TextField(
                         controller: _passCtrl,
                         obscureText: true,
-                        decoration: const InputDecoration(
-                          labelText: '密码（加密存储）',
-                          border: OutlineInputBorder(),
+                        decoration: InputDecoration(
+                          labelText: _isEditing ? '密码（留空不修改）' : '密码（加密存储）',
+                          hintText: _isEditing ? '留空则保留原密码' : null,
+                          border: const OutlineInputBorder(),
                         ),
                       ),
                     ),

@@ -3,7 +3,9 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 
+import '../../core/cache/network_cache_policy.dart';
 import '../../core/l10n/app_localizations.dart';
 import '../../core/models/media_item.dart';
 import '../../core/player/player_pool_controller.dart';
@@ -14,6 +16,7 @@ import '../../core/sources/system_cast_bridge.dart';
 import '../../core/ui/quick_snackbar.dart';
 import 'feed_controller.dart';
 import 'playback_view_tracker.dart';
+import 'widgets/favorite_icon_widget.dart';
 import 'widgets/playback_options_sheet.dart';
 import 'widgets/swipe_gesture_overlay.dart';
 import 'widgets/tag_editor_sheet.dart';
@@ -36,12 +39,23 @@ class _FeedPageState extends ConsumerState<FeedPage> {
 
   PlaybackViewTracker _viewTracker = PlaybackViewTracker();
   String? _trackedItemId;
+  int _cacheActivePlayMs = 0;
+  bool _cacheTriggeredForItem = false;
+  bool _isTrackingBuffering = false;
+  Duration _lastCacheTickPosition = Duration.zero;
   Timer? _viewTickTimer;
+  Timer? _autoClearTimer;
+  bool _wasPlayingForAutoClear = false;
   StreamSubscription<bool>? _completedSub;
+  StreamSubscription<bool>? _trackingBufferingSub;
+  StreamSubscription<int>? _speedSub;
+  int _streamSpeedBps = 0;
 
   double _playbackRate = 1.0;
   bool _clearScreenMode = false;
+  bool _autoOverlayHidden = false;
   bool _isLandscape = false;
+  bool _isScreenLocked = false;
 
   @override
   void initState() {
@@ -51,7 +65,16 @@ class _FeedPageState extends ConsumerState<FeedPage> {
     _pool = PlayerPoolController(
       engine: ref.read(videoEngineProvider),
       uriResolver: _resolvePlayableUri,
+      preloadDelay: const Duration(milliseconds: 900),
     );
+    _speedSub = ref
+        .read(mediaSourceRegistryProvider)
+        .streamSpeedBytesPerSecond
+        .listen((bps) {
+      if (mounted && bps != _streamSpeedBps) {
+        setState(() => _streamSpeedBps = bps);
+      }
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       ref.read(immersiveFeedProvider.notifier).setImmersive(false);
@@ -70,7 +93,10 @@ class _FeedPageState extends ConsumerState<FeedPage> {
   @override
   void dispose() {
     _viewTickTimer?.cancel();
+    _autoClearTimer?.cancel();
     unawaited(_completedSub?.cancel());
+    unawaited(_trackingBufferingSub?.cancel());
+    unawaited(_speedSub?.cancel());
     if (_isLandscape || _clearScreenMode) {
       unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
       unawaited(SystemChrome.setPreferredOrientations(const []));
@@ -86,13 +112,65 @@ class _FeedPageState extends ConsumerState<FeedPage> {
         .setImmersive(_clearScreenMode || _isLandscape);
   }
 
+  void _cancelAutoClearTimer() {
+    _autoClearTimer?.cancel();
+    _autoClearTimer = null;
+  }
+
+  void _scheduleAutoClearTimer() {
+    _cancelAutoClearTimer();
+    if (!mounted ||
+        _isLandscape ||
+        _clearScreenMode ||
+        _autoOverlayHidden ||
+        _isScreenLocked) {
+      return;
+    }
+    final prefs = ref.read(appPreferencesProvider);
+    if (prefs.portraitGesturePreset != GesturePreset.classicSwipe) return;
+    final delay = prefs.portraitAutoClearDelay.duration;
+    if (delay == null) return;
+    _autoClearTimer = Timer(delay, () {
+      if (!mounted ||
+          _isLandscape ||
+          _clearScreenMode ||
+          _autoOverlayHidden ||
+          _isScreenLocked) {
+        return;
+      }
+      final current = ref.read(feedControllerProvider);
+      final activeHandle = _pool.handleAt(current.currentIndex);
+      if (activeHandle?.isPlaying == true) {
+        setState(() => _autoOverlayHidden = true);
+      }
+    });
+  }
+
+  void _wakeAutoOverlay() {
+    if (_autoOverlayHidden) {
+      setState(() => _autoOverlayHidden = false);
+    }
+    _scheduleAutoClearTimer();
+  }
+
   void _setClearScreen(bool enabled) {
-    setState(() => _clearScreenMode = enabled);
+    setState(() {
+      _clearScreenMode = enabled;
+      if (enabled) _autoOverlayHidden = false;
+    });
     _syncImmersiveProvider();
+    if (enabled) {
+      _cancelAutoClearTimer();
+    } else {
+      _scheduleAutoClearTimer();
+    }
   }
 
   void _setLandscape(bool landscape) {
-    setState(() => _isLandscape = landscape);
+    setState(() {
+      _isLandscape = landscape;
+      if (!landscape) _isScreenLocked = false;
+    });
     _syncImmersiveProvider();
     if (landscape) {
       unawaited(
@@ -115,6 +193,18 @@ class _FeedPageState extends ConsumerState<FeedPage> {
   }
 
   Future<Uri> _resolvePlayableUri(MediaItem item) async {
+    if (item.sourceType == MediaSourceType.smb) {
+      final prefs = ref.read(appPreferencesProvider);
+      final cachedUri = await ref
+          .read(networkVideoCacheProvider)
+          .getCachedFileUri(
+            item.id,
+            maxAge: prefs.networkCacheRetention.maxAge,
+          );
+      if (cachedUri != null) {
+        return cachedUri;
+      }
+    }
     final sources = await ref.read(mediaStatsRepositoryProvider).getSources();
     final config = sources.where((s) => s.id == item.sourceId).firstOrNull;
     if (config == null) {
@@ -123,6 +213,51 @@ class _FeedPageState extends ConsumerState<FeedPage> {
     final source =
         await ref.read(mediaSourceRegistryProvider).getOrCreate(config);
     return source.resolvePlayableUri(item);
+  }
+
+  Future<void> _triggerBackgroundNetworkCache(
+    MediaItem item, {
+    bool forceManual = false,
+  }) async {
+    if (item.sourceType != MediaSourceType.smb) return;
+    final prefs = ref.read(appPreferencesProvider);
+    if (!forceManual &&
+        prefs.networkCacheStrategy == NetworkCacheStrategy.disabled) {
+      return;
+    }
+
+    final sources = await ref.read(mediaStatsRepositoryProvider).getSources();
+    final config = sources.where((s) => s.id == item.sourceId).firstOrNull;
+    if (config == null) return;
+
+    final ext = p.extension(item.relativePath);
+    final registry = ref.read(mediaSourceRegistryProvider);
+    await ref.read(networkVideoCacheProvider).cacheFromStream(
+          itemId: item.id,
+          title: item.title,
+          expectedTotalBytes: item.sizeBytes,
+          extensionHint: ext.isEmpty ? '.mp4' : ext,
+          triggerSource: forceManual
+              ? CacheTriggerSource.manual
+              : CacheTriggerSource.auto,
+          openStream: () => registry.openDownloadStream(config, item),
+          maxAge: prefs.networkCacheRetention.maxAge,
+          maxBytes: prefs.networkCacheMaxSize.maxBytes,
+        );
+  }
+
+  Future<void> _handleToggleManualNetworkCache(
+    MediaItem item, {
+    required bool currentlyCached,
+  }) async {
+    if (currentlyCached) {
+      await ref.read(networkVideoCacheProvider).removeCachedItem(item.id);
+      if (!mounted) return;
+      _showFeedback('已删除本地缓存');
+      return;
+    }
+    _showFeedback('已开始后台缓存到本地');
+    unawaited(_triggerBackgroundNetworkCache(item, forceManual: true));
   }
 
   void _syncPoolIfNeeded(FeedState feedState) {
@@ -143,10 +278,16 @@ class _FeedPageState extends ConsumerState<FeedPage> {
         setState(() {});
       }),
     );
-    if (_pageController.hasClients && feedState.items.isNotEmpty) {
-      _pageController.jumpToPage(
-        feedState.currentIndex.clamp(0, feedState.items.length - 1),
-      );
+    if (feedState.items.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_pageController.hasClients) return;
+        final latest = ref.read(feedControllerProvider);
+        if (latest.items.isEmpty) return;
+        final target = latest.currentIndex.clamp(0, latest.items.length - 1);
+        if ((_pageController.page?.round() ?? -1) != target) {
+          _pageController.jumpToPage(target);
+        }
+      });
     }
     _bindViewTracker(
       feedState.currentItem,
@@ -164,11 +305,20 @@ class _FeedPageState extends ConsumerState<FeedPage> {
     if (reset || item?.id != _trackedItemId) {
       _viewTracker = PlaybackViewTracker();
       _trackedItemId = item?.id;
+      _cacheActivePlayMs = 0;
+      _cacheTriggeredForItem = false;
+      _isTrackingBuffering = false;
+      _lastCacheTickPosition = Duration.zero;
+      _wasPlayingForAutoClear = false;
+      _autoOverlayHidden = false;
+      _cancelAutoClearTimer();
     }
 
     _viewTickTimer?.cancel();
     unawaited(_completedSub?.cancel());
     _completedSub = null;
+    unawaited(_trackingBufferingSub?.cancel());
+    _trackingBufferingSub = null;
 
     if (item == null) return;
 
@@ -177,6 +327,9 @@ class _FeedPageState extends ConsumerState<FeedPage> {
         if (!completed) return;
         _viewTracker.onLoopRestarted();
         _maybeAutoAdvance();
+      });
+      _trackingBufferingSub = handle.bufferingStream.listen((buffering) {
+        _isTrackingBuffering = buffering;
       });
     }
 
@@ -192,6 +345,16 @@ class _FeedPageState extends ConsumerState<FeedPage> {
       final dur = activeHandle.currentDuration > Duration.zero
           ? activeHandle.currentDuration
           : Duration(milliseconds: item.durationMs);
+
+      if (activeHandle.isPlaying) {
+        if (!_wasPlayingForAutoClear) {
+          _wasPlayingForAutoClear = true;
+          _scheduleAutoClearTimer();
+        }
+      } else if (_wasPlayingForAutoClear) {
+        _wasPlayingForAutoClear = false;
+        _cancelAutoClearTimer();
+      }
 
       final countedNow = _viewTracker.onTick(
         isPlaying: activeHandle.isPlaying,
@@ -211,6 +374,26 @@ class _FeedPageState extends ConsumerState<FeedPage> {
                 completionRate: rate,
               ),
         );
+      }
+
+      if (item.sourceType == MediaSourceType.smb &&
+          !_cacheTriggeredForItem &&
+          activeHandle.isPlaying &&
+          !_isTrackingBuffering &&
+          pos != _lastCacheTickPosition) {
+        _lastCacheTickPosition = pos;
+        _cacheActivePlayMs += tickInterval.inMilliseconds;
+        final durMs = dur.inMilliseconds;
+        final progressRatio =
+            durMs > 0 ? (pos.inMilliseconds / durMs).clamp(0.0, 1.0) : 0.0;
+        final strategy = ref.read(appPreferencesProvider).networkCacheStrategy;
+        if (strategy.shouldTrigger(
+          activePlayMs: _cacheActivePlayMs,
+          progressRatio: progressRatio,
+        )) {
+          _cacheTriggeredForItem = true;
+          unawaited(_triggerBackgroundNetworkCache(item));
+        }
       }
     });
   }
@@ -239,6 +422,9 @@ class _FeedPageState extends ConsumerState<FeedPage> {
   }
 
   Future<void> _onPageChanged(int index) async {
+    if (_autoOverlayHidden) {
+      setState(() => _autoOverlayHidden = false);
+    }
     final feedNotifier = ref.read(feedControllerProvider.notifier);
     feedNotifier.setCurrentIndex(index);
     await _pool.activateIndex(index);
@@ -261,12 +447,35 @@ class _FeedPageState extends ConsumerState<FeedPage> {
     FeedPlaybackMode currentMode,
   ) async {
     final audioOnly = ref.read(audioOnlyModeProvider);
+    final prefs = ref.read(appPreferencesProvider);
+    final activeFit =
+        _isLandscape ? prefs.landscapeVideoFit : prefs.portraitVideoFit;
+    bool? isNetworkCached;
+    if (item.sourceType == MediaSourceType.smb) {
+      final cachedPath = await ref
+          .read(networkVideoCacheProvider)
+          .getCachedFilePath(
+            item.id,
+            maxAge: prefs.networkCacheRetention.maxAge,
+          );
+      isNetworkCached = cachedPath != null;
+    }
+    if (!mounted) return;
     await showPlaybackOptionsSheet(
       context: context,
       currentRate: _playbackRate,
       onSelectRate: (rate) {
         setState(() => _playbackRate = rate);
         unawaited(handle?.setRate(rate));
+      },
+      currentFit: activeFit,
+      onSelectFit: (fit) {
+        final notifier = ref.read(appPreferencesProvider.notifier);
+        if (_isLandscape) {
+          notifier.setLandscapeVideoFit(fit);
+        } else {
+          notifier.setPortraitVideoFit(fit);
+        }
       },
       currentMode: currentMode,
       onSelectMode: (mode) {
@@ -295,6 +504,13 @@ class _FeedPageState extends ConsumerState<FeedPage> {
       onToggleDislikeTap: () => _handleToggleDisliked(item),
       currentTags: item.tags,
       onEditTagsTap: () => _handleEditTags(item),
+      isNetworkCached: isNetworkCached,
+      onToggleNetworkCacheTap: isNetworkCached == null
+          ? null
+          : () => _handleToggleManualNetworkCache(
+                item,
+                currentlyCached: isNetworkCached!,
+              ),
     );
   }
 
@@ -451,6 +667,13 @@ class _FeedPageState extends ConsumerState<FeedPage> {
   Widget build(BuildContext context) {
     final feedState = ref.watch(feedControllerProvider);
     final isAudioOnly = ref.watch(audioOnlyModeProvider);
+    final prefs = ref.watch(appPreferencesProvider);
+    final gesturePreset = _isLandscape
+        ? prefs.landscapeGesturePreset
+        : prefs.portraitGesturePreset;
+    final videoFitMode = _isLandscape
+        ? prefs.landscapeVideoFit
+        : prefs.portraitVideoFit;
     final l10n = AppLocalizations.of(context);
     _syncPoolIfNeeded(feedState);
 
@@ -513,46 +736,124 @@ class _FeedPageState extends ConsumerState<FeedPage> {
       );
     }
 
+    final returnTab = ref.watch(feedReturnTabProvider);
+
     return PopScope(
-      canPop: !_isLandscape && !_clearScreenMode,
+      canPop: !_isLandscape &&
+          !_clearScreenMode &&
+          !_isScreenLocked &&
+          returnTab == null,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
+        if (_isScreenLocked) {
+          return;
+        }
         if (_isLandscape) {
           _setLandscape(false);
         } else if (_clearScreenMode) {
           _setClearScreen(false);
+        } else if (returnTab != null) {
+          ref.read(navigationTabProvider.notifier).returnFromFeed();
         }
       },
       child: Scaffold(
         backgroundColor: Colors.black,
-        body: PageView.builder(
-          controller: _pageController,
-          scrollDirection: Axis.vertical,
-          itemCount: feedState.items.length,
-          onPageChanged: _onPageChanged,
-          itemBuilder: (context, index) {
-            final item = feedState.items[index];
-            final handle = _pool.handleAt(index);
-            return _FeedItemSlide(
-              item: item,
-              handle: handle,
-              playbackRate: _playbackRate,
-              isAudioOnly: isAudioOnly,
-              isClearScreen: _clearScreenMode,
-              isLandscape: _isLandscape,
-              onToggleFavorite: () =>
-                  ref.read(feedControllerProvider.notifier).toggleFavorite(item),
-              onOpenLongPressMenu: () => _openPlaybackOptionsSheet(
-                item,
-                handle,
-                feedState.playbackMode,
+        body: Stack(
+          children: [
+            PageView.builder(
+              controller: _pageController,
+              scrollDirection: Axis.vertical,
+              physics: _isScreenLocked
+                  ? const NeverScrollableScrollPhysics()
+                  : null,
+              itemCount: feedState.items.length,
+              onPageChanged: _onPageChanged,
+              itemBuilder: (context, index) {
+                final item = feedState.items[index];
+                final handle = _pool.handleAt(index);
+                return _FeedItemSlide(
+                  item: item,
+                  handle: handle,
+                  playbackRate: _playbackRate,
+                  isAudioOnly: isAudioOnly,
+                  isClearScreen: _clearScreenMode,
+                  isAutoOverlayHidden: _autoOverlayHidden,
+                  isLandscape: _isLandscape,
+                  isScreenLocked: _isScreenLocked,
+                  gesturePreset: gesturePreset,
+                  videoFitMode: videoFitMode,
+                  longPressSpeed: prefs.longPressSpeed,
+                  favoriteIconStyle: prefs.favoriteIconStyle,
+                  customFavoriteIconPath: prefs.customFavoriteIconPath,
+                  streamSpeedBps: _streamSpeedBps,
+                  onToggleFavorite: () => ref
+                      .read(feedControllerProvider.notifier)
+                      .toggleFavorite(item),
+                  onOpenLongPressMenu: () => _openPlaybackOptionsSheet(
+                    item,
+                    handle,
+                    feedState.playbackMode,
+                  ),
+                  onExitClearScreen: () => _setClearScreen(false),
+                  onExitAudioOnly: () => ref
+                      .read(audioOnlyModeProvider.notifier)
+                      .setAudioOnly(false),
+                  onToggleLandscape: () => _setLandscape(!_isLandscape),
+                  onToggleScreenLock: () =>
+                      setState(() => _isScreenLocked = !_isScreenLocked),
+                  onWakeAutoOverlay: _wakeAutoOverlay,
+                  onResetAutoClear: _scheduleAutoClearTimer,
+                );
+              },
+            ),
+            if (returnTab != null &&
+                !_clearScreenMode &&
+                !_autoOverlayHidden &&
+                !_isScreenLocked &&
+                !_isLandscape)
+              Positioned(
+                top: MediaQuery.paddingOf(context).top + 10,
+                left: 12,
+                child: Material(
+                  color: Colors.black.withValues(alpha: 0.42),
+                  borderRadius: BorderRadius.circular(20),
+                  child: InkWell(
+                    key: const Key('feed_return_to_library_button'),
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: () => ref
+                        .read(navigationTabProvider.notifier)
+                        .returnFromFeed(),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.arrow_back_ios_new_rounded,
+                            size: 14,
+                            color: Colors.white,
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            returnTab == 2
+                                ? l10n.tabNetworkLibrary
+                                : l10n.tabLocalLibrary,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
               ),
-              onExitClearScreen: () => _setClearScreen(false),
-              onExitAudioOnly: () =>
-                  ref.read(audioOnlyModeProvider.notifier).setAudioOnly(false),
-              onToggleLandscape: () => _setLandscape(!_isLandscape),
-            );
-          },
+          ],
         ),
       ),
     );
@@ -566,12 +867,23 @@ class _FeedItemSlide extends StatefulWidget {
     required this.playbackRate,
     required this.isAudioOnly,
     required this.isClearScreen,
+    this.isAutoOverlayHidden = false,
     required this.isLandscape,
+    required this.isScreenLocked,
+    required this.gesturePreset,
+    required this.videoFitMode,
+    required this.longPressSpeed,
+    required this.favoriteIconStyle,
+    this.customFavoriteIconPath,
+    required this.streamSpeedBps,
     required this.onToggleFavorite,
     required this.onOpenLongPressMenu,
     required this.onExitClearScreen,
     required this.onExitAudioOnly,
     required this.onToggleLandscape,
+    required this.onToggleScreenLock,
+    this.onWakeAutoOverlay,
+    this.onResetAutoClear,
   });
 
   final MediaItem item;
@@ -579,12 +891,23 @@ class _FeedItemSlide extends StatefulWidget {
   final double playbackRate;
   final bool isAudioOnly;
   final bool isClearScreen;
+  final bool isAutoOverlayHidden;
   final bool isLandscape;
+  final bool isScreenLocked;
+  final GesturePreset gesturePreset;
+  final VideoFitMode videoFitMode;
+  final double longPressSpeed;
+  final FavoriteIconStyle favoriteIconStyle;
+  final String? customFavoriteIconPath;
+  final int streamSpeedBps;
   final VoidCallback onToggleFavorite;
   final VoidCallback onOpenLongPressMenu;
   final VoidCallback onExitClearScreen;
   final VoidCallback onExitAudioOnly;
   final VoidCallback onToggleLandscape;
+  final VoidCallback onToggleScreenLock;
+  final VoidCallback? onWakeAutoOverlay;
+  final VoidCallback? onResetAutoClear;
 
   @override
   State<_FeedItemSlide> createState() => _FeedItemSlideState();
@@ -592,14 +915,22 @@ class _FeedItemSlide extends StatefulWidget {
 
 class _FeedItemSlideState extends State<_FeedItemSlide> {
   bool _playing = true;
+  bool _buffering = false;
+  bool _controlsVisible = false;
+  bool _lockHintVisible = false;
+  Timer? _controlsHideTimer;
+  Timer? _lockHintTimer;
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
+  Duration _buffer = Duration.zero;
   int _videoWidth = 0;
   int _videoHeight = 0;
 
   StreamSubscription<Duration>? _posSub;
   StreamSubscription<Duration>? _durSub;
+  StreamSubscription<Duration>? _bufPosSub;
   StreamSubscription<bool>? _playSub;
+  StreamSubscription<bool>? _bufSub;
   StreamSubscription<({int width, int height})>? _sizeSub;
 
   @override
@@ -615,12 +946,65 @@ class _FeedItemSlideState extends State<_FeedItemSlide> {
       _detachHandleStreams();
       _attachHandleStreams();
     }
+    if (oldWidget.isLandscape != widget.isLandscape) {
+      _controlsHideTimer?.cancel();
+      _lockHintTimer?.cancel();
+      _controlsVisible = false;
+      _lockHintVisible = false;
+    }
+    if (oldWidget.isScreenLocked != widget.isScreenLocked &&
+        widget.isScreenLocked) {
+      _controlsHideTimer?.cancel();
+      _controlsVisible = false;
+      _flashLockHint();
+    }
   }
 
   @override
   void dispose() {
+    _controlsHideTimer?.cancel();
+    _lockHintTimer?.cancel();
     _detachHandleStreams();
     super.dispose();
+  }
+
+  void _flashLockHint() {
+    _lockHintTimer?.cancel();
+    setState(() => _lockHintVisible = true);
+    _lockHintTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted) {
+        setState(() => _lockHintVisible = false);
+      }
+    });
+  }
+
+  void _unlockScreen() {
+    _lockHintTimer?.cancel();
+    setState(() {
+      _lockHintVisible = false;
+      _controlsVisible = true;
+    });
+    _scheduleControlsAutoHide();
+    widget.onToggleScreenLock();
+  }
+
+  void _scheduleControlsAutoHide() {
+    _controlsHideTimer?.cancel();
+    _controlsHideTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted && _controlsVisible) {
+        setState(() => _controlsVisible = false);
+      }
+    });
+  }
+
+  void _toggleControlsVisibility() {
+    final next = !_controlsVisible;
+    setState(() => _controlsVisible = next);
+    if (next) {
+      _scheduleControlsAutoHide();
+    } else {
+      _controlsHideTimer?.cancel();
+    }
   }
 
   void _attachHandleStreams() {
@@ -628,11 +1012,15 @@ class _FeedItemSlideState extends State<_FeedItemSlide> {
     if (handle == null) {
       _videoWidth = 0;
       _videoHeight = 0;
+      _buffer = Duration.zero;
+      _buffering = true;
       return;
     }
     _playing = handle.isPlaying;
+    _buffering = false;
     _position = handle.currentPosition;
     _duration = handle.currentDuration;
+    _buffer = handle.currentBuffer;
     _videoWidth = handle.videoWidth;
     _videoHeight = handle.videoHeight;
 
@@ -642,8 +1030,16 @@ class _FeedItemSlideState extends State<_FeedItemSlide> {
     _durSub = handle.durationStream.listen((dur) {
       if (mounted) setState(() => _duration = dur);
     });
+    _bufPosSub = handle.bufferStream.listen((buf) {
+      if (mounted && _buffer != buf) setState(() => _buffer = buf);
+    });
     _playSub = handle.playingStream.listen((playing) {
       if (mounted) setState(() => _playing = playing);
+    });
+    _bufSub = handle.bufferingStream.listen((buffering) {
+      if (mounted && _buffering != buffering) {
+        setState(() => _buffering = buffering);
+      }
     });
     _sizeSub = handle.videoSizeStream.listen((size) {
       if (!mounted) return;
@@ -659,11 +1055,15 @@ class _FeedItemSlideState extends State<_FeedItemSlide> {
   void _detachHandleStreams() {
     unawaited(_posSub?.cancel());
     unawaited(_durSub?.cancel());
+    unawaited(_bufPosSub?.cancel());
     unawaited(_playSub?.cancel());
+    unawaited(_bufSub?.cancel());
     unawaited(_sizeSub?.cancel());
     _posSub = null;
     _durSub = null;
+    _bufPosSub = null;
     _playSub = null;
+    _bufSub = null;
     _sizeSub = null;
   }
 
@@ -685,6 +1085,9 @@ class _FeedItemSlideState extends State<_FeedItemSlide> {
   Widget build(BuildContext context) {
     final handle = widget.handle;
     final currentPos = handle?.currentPosition ?? _position;
+    final currentBuf = widget.item.sourceType == MediaSourceType.smb
+        ? (handle?.currentBuffer ?? _buffer)
+        : Duration.zero;
     final totalDur = _duration > Duration.zero
         ? _duration
         : (handle?.currentDuration ??
@@ -705,7 +1108,7 @@ class _FeedItemSlideState extends State<_FeedItemSlide> {
             onExitAudioOnly: widget.onExitAudioOnly,
           )
         : (handle != null
-            ? handle.buildVideoWidget(fit: BoxFit.contain)
+            ? handle.buildVideoWidget(fit: widget.videoFitMode.boxFit)
             : Container(
                 color: Colors.black,
                 alignment: Alignment.center,
@@ -729,115 +1132,343 @@ class _FeedItemSlideState extends State<_FeedItemSlide> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        SwipeGestureOverlay(
-          isPlaying: isPlaying,
-          currentPosition: currentPos,
-          totalDuration: totalDur,
-          onTogglePlayPause: () {
-            if (handle != null) {
-              if (handle.isPlaying) {
-                unawaited(handle.pause());
-              } else {
-                unawaited(handle.play());
+        if (widget.isScreenLocked)
+          GestureDetector(
+            key: const Key('feed_screen_lock_absorber'),
+            behavior: HitTestBehavior.opaque,
+            onTap: _flashLockHint,
+            onDoubleTap: _flashLockHint,
+            onLongPress: _flashLockHint,
+            child: mediaContent,
+          )
+        else
+          SwipeGestureOverlay(
+            isPlaying: isPlaying,
+            currentPosition: currentPos,
+            totalDuration: totalDur,
+            gesturePreset: widget.gesturePreset,
+            longPressSpeed: widget.longPressSpeed,
+            onToggleControls: _toggleControlsVisibility,
+            onHoldSpeedStart: () =>
+                unawaited(handle?.setRate(widget.longPressSpeed)),
+            onHoldSpeedEnd: () =>
+                unawaited(handle?.setRate(widget.playbackRate)),
+            onTogglePlayPause: () {
+              if (widget.isClearScreen) {
+                widget.onExitClearScreen();
+                return;
               }
-            }
-            setState(() => _playing = !isPlaying);
-          },
-          onDoubleTapFavorite: widget.onToggleFavorite,
-          onSeek: (target) {
-            unawaited(handle?.seek(target));
-            setState(() => _position = target);
-          },
-          onLongPressMenu: widget.onOpenLongPressMenu,
-          child: mediaContent,
-        ),
-        if (!widget.isClearScreen) ...[
-          // Clean heart icon only (no circular background wrapper)
+              if (widget.isAutoOverlayHidden) {
+                widget.onWakeAutoOverlay?.call();
+                return;
+              }
+              if (handle != null) {
+                if (handle.isPlaying) {
+                  unawaited(handle.pause());
+                } else {
+                  unawaited(handle.play());
+                }
+              }
+              setState(() => _playing = !isPlaying);
+              widget.onResetAutoClear?.call();
+            },
+            onDoubleTapFavorite: widget.onToggleFavorite,
+            onSeek: (target) {
+              unawaited(handle?.seek(target));
+              setState(() => _position = target);
+              widget.onResetAutoClear?.call();
+            },
+            onLongPressMenu: widget.onOpenLongPressMenu,
+            child: mediaContent,
+          ),
+        if (!widget.isAudioOnly && (handle == null || _buffering))
+          _BufferingSpeedOverlay(
+            speedBytesPerSec: widget.streamSpeedBps,
+            isSmb: widget.item.sourceType == MediaSourceType.smb,
+          ),
+        if (widget.isLandscape &&
+            ((widget.isScreenLocked && _lockHintVisible) ||
+                (!widget.isScreenLocked &&
+                    !widget.isClearScreen &&
+                    (widget.gesturePreset == GesturePreset.classicSwipe ||
+                        _controlsVisible))))
           Positioned(
-            right: 16,
-            bottom: 112,
-            child: GestureDetector(
-              key: const Key('feed_favorite_button'),
-              onTap: widget.onToggleFavorite,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    widget.item.isFavorite
-                        ? Icons.favorite_rounded
-                        : Icons.favorite_border_rounded,
-                    color: widget.item.isFavorite
-                        ? Colors.pinkAccent
-                        : Colors.white,
-                    size: 36,
-                    shadows: const [
-                      Shadow(blurRadius: 10, color: Colors.black87),
-                    ],
+            right: 20,
+            top: 0,
+            bottom: 0,
+            child: Center(
+              child: Material(
+                color: Colors.black.withValues(alpha: 0.56),
+                shape: const CircleBorder(
+                  side: BorderSide(color: Colors.white24, width: 0.8),
+                ),
+                child: IconButton(
+                  key: const Key('feed_screen_lock_button'),
+                  tooltip: widget.isScreenLocked ? '解锁屏幕' : '锁定屏幕',
+                  onPressed: widget.isScreenLocked
+                      ? _unlockScreen
+                      : widget.onToggleScreenLock,
+                  icon: Icon(
+                    widget.isScreenLocked
+                        ? Icons.lock_rounded
+                        : Icons.lock_open_rounded,
+                    color: Colors.white,
+                    size: 22,
                   ),
-                  const SizedBox(height: 3),
-                  Text(
-                    widget.item.isFavorite
-                        ? AppLocalizations.of(context).favorited
-                        : AppLocalizations.of(context).favorite,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w500,
-                      shadows: [Shadow(blurRadius: 6, color: Colors.black)],
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
           ),
-          // Bottom-left metadata overlay
+        if (!widget.isScreenLocked &&
+            widget.isLandscape &&
+            widget.gesturePreset == GesturePreset.douyinSelected &&
+            _controlsVisible &&
+            !widget.isClearScreen) ...[
+          // Top Douyin-style landscape bar: back + title
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(12, 14, 16, 20),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [
+                    Colors.black.withValues(alpha: 0.72),
+                    Colors.transparent,
+                  ],
+                ),
+              ),
+              child: SafeArea(
+                bottom: false,
+                child: Row(
+                  children: [
+                    IconButton(
+                      onPressed: widget.onToggleLandscape,
+                      icon: const Icon(
+                        Icons.arrow_back_ios_new_rounded,
+                        color: Colors.white,
+                        size: 20,
+                      ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        widget.item.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          // Bottom Douyin-style landscape bar: scrubber + favorite + speed + more + exit
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(16, 24, 16, 12),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.bottomCenter,
+                  end: Alignment.topCenter,
+                  colors: [
+                    Colors.black.withValues(alpha: 0.78),
+                    Colors.transparent,
+                  ],
+                ),
+              ),
+              child: SafeArea(
+                top: false,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _FeedProgressScrubber(
+                      key: const Key('feed_progress_scrubber'),
+                      position: currentPos,
+                      duration: totalDur,
+                      bufferedPosition: currentBuf,
+                      formatClock: _formatClock,
+                      onSeek: (target) {
+                        _scheduleControlsAutoHide();
+                        unawaited(handle?.seek(target));
+                        setState(() => _position = target);
+                      },
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        IconButton(
+                          key: const Key('feed_favorite_button'),
+                          onPressed: () {
+                            _scheduleControlsAutoHide();
+                            widget.onToggleFavorite();
+                          },
+                          icon: FavoriteIconWidget(
+                            style: widget.favoriteIconStyle,
+                            customPath: widget.customFavoriteIconPath,
+                            isFavorite: widget.item.isFavorite,
+                            size: 24,
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () {
+                            _scheduleControlsAutoHide();
+                            widget.onOpenLongPressMenu();
+                          },
+                          child: Text(
+                            (widget.playbackRate - 1.0).abs() < 0.01
+                                ? '倍速'
+                                : '${widget.playbackRate}x',
+                            style: const TextStyle(color: Colors.white),
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: () {
+                            _scheduleControlsAutoHide();
+                            widget.onOpenLongPressMenu();
+                          },
+                          icon: const Icon(
+                            Icons.more_horiz_rounded,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const Spacer(),
+                        FilledButton.tonalIcon(
+                          key: const Key('feed_landscape_button'),
+                          style: FilledButton.styleFrom(
+                            backgroundColor:
+                                Colors.black.withValues(alpha: 0.6),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          onPressed: widget.onToggleLandscape,
+                          icon: const Icon(
+                            Icons.fullscreen_exit_rounded,
+                            size: 16,
+                          ),
+                          label: Text(
+                            AppLocalizations.of(context).exitFullscreen,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ] else if (!widget.isClearScreen &&
+            !widget.isAutoOverlayHidden &&
+            !widget.isLandscape &&
+            (widget.gesturePreset == GesturePreset.classicSwipe ||
+                _controlsVisible)) ...[
+          // Bottom metadata row with non-obtrusive favorite button on the right
           Positioned(
             left: 16,
-            right: 80,
+            right: 16,
             bottom: 34,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                Text(
-                  widget.item.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                    shadows: [Shadow(blurRadius: 6, color: Colors.black)],
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        widget.item.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          shadows: [Shadow(blurRadius: 6, color: Colors.black)],
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          _MetaChip(widget.item.sourceType.name.toUpperCase()),
+                          _MetaChip(_formatSize(widget.item.sizeBytes)),
+                          _MetaChip(
+                            '👁 ${widget.item.playCount} ${AppLocalizations.of(context).viewsUnit}',
+                          ),
+                          if ((widget.playbackRate - 1.0).abs() > 0.01)
+                            _MetaChip('${widget.playbackRate}x'),
+                          for (final tag in widget.item.tags.take(5))
+                            _MetaChip('#$tag'),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  children: [
-                    _MetaChip(widget.item.sourceType.name.toUpperCase()),
-                    _MetaChip(_formatSize(widget.item.sizeBytes)),
-                    _MetaChip(
-                      '👁 ${widget.item.playCount} ${AppLocalizations.of(context).viewsUnit}',
+                const SizedBox(width: 12),
+                GestureDetector(
+                  key: const Key('feed_favorite_button'),
+                  onTap: widget.onToggleFavorite,
+                  behavior: HitTestBehavior.opaque,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 2,
                     ),
-                    if ((widget.playbackRate - 1.0).abs() > 0.01)
-                      _MetaChip('${widget.playbackRate}x'),
-                    for (final tag in widget.item.tags.take(5)) _MetaChip('#$tag'),
-                  ],
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        FavoriteIconWidget(
+                          style: widget.favoriteIconStyle,
+                          customPath: widget.customFavoriteIconPath,
+                          isFavorite: widget.item.isFavorite,
+                          size: 30,
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          widget.item.isFavorite
+                              ? AppLocalizations.of(context).favorited
+                              : AppLocalizations.of(context).favorite,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.86),
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w500,
+                            shadows: const [
+                              Shadow(blurRadius: 6, color: Colors.black),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ],
             ),
           ),
           // Center below-video on-demand fullscreen button (left/right hand friendly)
-          if ((!widget.isAudioOnly && isLandscapeVideo) || widget.isLandscape)
+          if (!widget.isAudioOnly && isLandscapeVideo)
             Positioned.fill(
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final viewportW = constraints.maxWidth;
                   final viewportH = constraints.maxHeight;
                   double? buttonTop;
-                  if (!widget.isLandscape &&
-                      _videoWidth > 0 &&
+                  if (_videoWidth > 0 &&
                       _videoHeight > 0 &&
                       viewportW > 0 &&
                       viewportH > 0) {
@@ -858,8 +1489,7 @@ class _FeedItemSlideState extends State<_FeedItemSlide> {
                       Positioned(
                         left: 0,
                         right: 0,
-                        top: widget.isLandscape ? null : buttonTop,
-                        bottom: widget.isLandscape ? 36 : null,
+                        top: buttonTop,
                         child: Center(
                           child: OutlinedButton.icon(
                             key: const Key('feed_landscape_button'),
@@ -879,16 +1509,12 @@ class _FeedItemSlideState extends State<_FeedItemSlide> {
                               visualDensity: VisualDensity.compact,
                             ),
                             onPressed: widget.onToggleLandscape,
-                            icon: Icon(
-                              widget.isLandscape
-                                  ? Icons.fullscreen_exit_rounded
-                                  : Icons.screen_rotation_rounded,
+                            icon: const Icon(
+                              Icons.screen_rotation_rounded,
                               size: 16,
                             ),
                             label: Text(
-                              widget.isLandscape
-                                  ? l10n.exitFullscreen
-                                  : l10n.enterFullscreen,
+                              l10n.enterFullscreen,
                               style: const TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w500,
@@ -907,11 +1533,12 @@ class _FeedItemSlideState extends State<_FeedItemSlide> {
             Positioned(
               left: 14,
               right: 14,
-              bottom: widget.isLandscape ? 8 : 4,
+              bottom: 4,
               child: _FeedProgressScrubber(
                 key: const Key('feed_progress_scrubber'),
                 position: currentPos,
                 duration: totalDur,
+                bufferedPosition: currentBuf,
                 formatClock: _formatClock,
                 onSeek: (target) {
                   unawaited(handle?.seek(target));
@@ -919,31 +1546,51 @@ class _FeedItemSlideState extends State<_FeedItemSlide> {
                 },
               ),
             ),
-        ] else
-          // Minimal corner control so the user can always exit clear-screen mode
+        ] else if (!widget.isScreenLocked &&
+            (widget.isLandscape || widget.isClearScreen))
+          // Minimal corner control so the user can always exit fullscreen or clear-screen mode
           Positioned(
             right: 16,
             bottom: 28,
             child: Opacity(
               opacity: 0.72,
-              child: FilledButton.tonalIcon(
-                key: const Key('feed_exit_clear_screen'),
-                style: FilledButton.styleFrom(
-                  backgroundColor: Colors.black.withValues(alpha: 0.6),
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
-                  ),
-                  visualDensity: VisualDensity.compact,
-                ),
-                onPressed: widget.onExitClearScreen,
-                icon: const Icon(Icons.visibility_outlined, size: 16),
-                label: Text(
-                  AppLocalizations.of(context).exitClearScreen,
-                  style: const TextStyle(fontSize: 12),
-                ),
-              ),
+              child: widget.isLandscape
+                  ? FilledButton.tonalIcon(
+                      key: const Key('feed_landscape_button'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.black.withValues(alpha: 0.6),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      onPressed: widget.onToggleLandscape,
+                      icon: const Icon(Icons.fullscreen_exit_rounded, size: 16),
+                      label: Text(
+                        AppLocalizations.of(context).exitFullscreen,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    )
+                  : FilledButton.tonalIcon(
+                      key: const Key('feed_exit_clear_screen'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.black.withValues(alpha: 0.6),
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      onPressed: widget.onExitClearScreen,
+                      icon: const Icon(Icons.visibility_outlined, size: 16),
+                      label: Text(
+                        AppLocalizations.of(context).exitClearScreen,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
             ),
           ),
       ],
@@ -1064,12 +1711,14 @@ class _FeedProgressScrubber extends StatefulWidget {
     super.key,
     required this.position,
     required this.duration,
+    this.bufferedPosition = Duration.zero,
     required this.formatClock,
     required this.onSeek,
   });
 
   final Duration position;
   final Duration duration;
+  final Duration bufferedPosition;
   final String Function(Duration) formatClock;
   final ValueChanged<Duration> onSeek;
 
@@ -1091,6 +1740,9 @@ class _FeedProgressScrubberState extends State<_FeedProgressScrubber> {
     final totalMs = widget.duration.inMilliseconds;
     final liveRatio = totalMs > 0
         ? (widget.position.inMilliseconds / totalMs).clamp(0.0, 1.0)
+        : 0.0;
+    final bufferedRatio = totalMs > 0
+        ? (widget.bufferedPosition.inMilliseconds / totalMs).clamp(0.0, 1.0)
         : 0.0;
     final effectiveRatio = _dragging ? _dragRatio : liveRatio;
     final previewPos = totalMs > 0
@@ -1181,10 +1833,21 @@ class _FeedProgressScrubberState extends State<_FeedProgressScrubber> {
                               Container(
                                 height: _dragging ? 4.5 : 2.5,
                                 decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.24),
+                                  color: Colors.white.withValues(alpha: 0.22),
                                   borderRadius: BorderRadius.circular(3),
                                 ),
                               ),
+                              if (bufferedRatio > 0)
+                                FractionallySizedBox(
+                                  widthFactor: bufferedRatio,
+                                  child: Container(
+                                    height: _dragging ? 4.5 : 2.5,
+                                    decoration: BoxDecoration(
+                                      color: Colors.white.withValues(alpha: 0.48),
+                                      borderRadius: BorderRadius.circular(3),
+                                    ),
+                                  ),
+                                ),
                               FractionallySizedBox(
                                 widthFactor: effectiveRatio,
                                 child: Container(
@@ -1261,6 +1924,82 @@ class _MetaChip extends StatelessWidget {
       child: Text(
         text,
         style: const TextStyle(color: Colors.white70, fontSize: 11),
+      ),
+    );
+  }
+}
+
+class _BufferingSpeedOverlay extends StatelessWidget {
+  const _BufferingSpeedOverlay({
+    required this.speedBytesPerSec,
+    required this.isSmb,
+  });
+
+  final int speedBytesPerSec;
+  final bool isSmb;
+
+  String _formatSpeed(int bps) {
+    if (bps >= 1024 * 1024) {
+      return '${(bps / (1024 * 1024)).toStringAsFixed(1)} MB/s';
+    }
+    if (bps >= 1024) {
+      return '${(bps / 1024).toStringAsFixed(0)} KB/s';
+    }
+    return '$bps B/s';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: Center(
+        child: Container(
+          key: const Key('feed_buffering_hud'),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.68),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: Colors.white12, width: 0.8),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.2,
+                  color: Colors.white,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    isSmb ? '正在缓冲 NAS 视频...' : '正在加载...',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                  if (isSmb && speedBytesPerSec > 0) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      _formatSpeed(speedBytesPerSec),
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

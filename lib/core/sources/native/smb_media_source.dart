@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
@@ -25,6 +26,7 @@ class SmbMediaSource with SequentialBatchTrash implements MediaSource {
   final SmbStreamProxy proxy;
 
   SmbConnect? _connection;
+  final Map<String, SmbFile> _fileCache = {};
 
   @override
   String get id => config.id;
@@ -64,6 +66,7 @@ class SmbMediaSource with SequentialBatchTrash implements MediaSource {
   @override
   Future<List<MediaItem>> scanMedia() async {
     final conn = await _ensureConnected();
+    _fileCache.clear();
     final rootFolder = await conn.file(_baseSmbPath);
     final results = <MediaItem>[];
     await _walkFolder(conn, rootFolder, '', results);
@@ -85,6 +88,7 @@ class SmbMediaSource with SequentialBatchTrash implements MediaSource {
       } else if (entry.isFile()) {
         final ext = p.extension(entry.name).toLowerCase();
         if (!kSupportedVideoExtensions.contains(ext)) continue;
+        _fileCache[entry.path] = entry;
         out.add(
           MediaItem(
             id: computeMediaId(id, rel),
@@ -119,8 +123,12 @@ class SmbMediaSource with SequentialBatchTrash implements MediaSource {
     final smbPath = relativeOrFullPath.startsWith('/')
         ? relativeOrFullPath
         : _fullSmbPath(relativeOrFullPath);
-    final smbFile = await conn.file(smbPath);
+    final cached = _fileCache[smbPath];
+    final smbFile = (cached != null && cached.isExists && cached.isFile())
+        ? cached
+        : await conn.file(smbPath);
     if (!smbFile.isExists || !smbFile.isFile()) return null;
+    _fileCache[smbPath] = smbFile;
     return _SmbRandomAccessByteSource(
       conn: conn,
       file: smbFile,
@@ -144,6 +152,7 @@ class SmbMediaSource with SequentialBatchTrash implements MediaSource {
     final ext = p.extension(srcFile.name);
     final dstPath = '$_trashSmbPath/${stem}_$stamp$ext';
     await conn.rename(srcFile, dstPath, replace: true);
+    _fileCache.remove(srcPath);
     return dstPath;
   }
 
@@ -154,7 +163,24 @@ class SmbMediaSource with SequentialBatchTrash implements MediaSource {
     final dstPath = _fullSmbPath(item.relativePath);
     if (!trashedFile.isExists) return dstPath;
     await conn.rename(trashedFile, dstPath, replace: true);
+    _fileCache.remove(item.uri);
     return dstPath;
+  }
+
+  Future<void> _deleteWithReconnectRetry(SmbConnect conn, SmbFile file) async {
+    try {
+      await conn.delete(file);
+    } catch (_) {
+      // `smb_connect`'s `smbOpenRead` can leak an SMB2 fileId when an HTTP
+      // Range stream is cancelled early (e.g. seek/stop), causing Windows SMB
+      // to reject delete with a sharing violation until the session closes.
+      final targetPath = file.path;
+      await dispose();
+      final freshConn = await _ensureConnected();
+      final freshFile = await freshConn.file(targetPath);
+      if (!freshFile.isExists) return;
+      await freshConn.delete(freshFile);
+    }
   }
 
   @override
@@ -166,7 +192,8 @@ class SmbMediaSource with SequentialBatchTrash implements MediaSource {
     var removed = 0;
     for (final entry in entries) {
       if (entry.isFile()) {
-        await conn.delete(entry);
+        await _deleteWithReconnectRetry(await _ensureConnected(), entry);
+        _fileCache.remove(entry.path);
         removed++;
       }
     }
@@ -179,12 +206,14 @@ class SmbMediaSource with SequentialBatchTrash implements MediaSource {
     final targetPath = item.uri.startsWith('/') ? item.uri : _fullSmbPath(item.relativePath);
     final file = await conn.file(targetPath);
     if (!file.isExists) return false;
-    await conn.delete(file);
+    await _deleteWithReconnectRetry(conn, file);
+    _fileCache.remove(targetPath);
     return true;
   }
 
   @override
   Future<void> dispose() async {
+    _fileCache.clear();
     final conn = _connection;
     _connection = null;
     if (conn != null) {
@@ -211,7 +240,60 @@ class _SmbRandomAccessByteSource implements RandomAccessByteSource {
 
   @override
   Stream<Uint8List> openRange(int start, int end) async* {
-    final stream = await conn.openRead(file, start, end);
-    yield* stream;
+    // Pipeline up to 3 concurrent 64 KB RandomAccessFile reads over SMB2 so
+    // Wi-Fi RTT does not bottleneck high-bitrate video playback.
+    const chunkSize = 0xFFFF;
+    final total = end - start;
+    if (total <= 0) return;
+
+    final concurrency = total <= chunkSize * 4 ? 1 : 3;
+    final handles = await Future.wait(
+      List.generate(concurrency, (_) => conn.open(file, mode: FileMode.read)),
+    );
+    try {
+      final freeHandles = List<RandomAccessFile>.of(handles);
+      final inFlight = <int, Future<Uint8List>>{};
+      var nextOffset = start;
+      var yieldOffset = start;
+
+      Future<Uint8List> readWithHandle(
+        RandomAccessFile raf,
+        int offset,
+        int len,
+      ) async {
+        try {
+          await raf.setPosition(offset);
+          return await raf.read(len);
+        } finally {
+          freeHandles.add(raf);
+        }
+      }
+
+      void scheduleMore() {
+        while (freeHandles.isNotEmpty && nextOffset < end) {
+          final offset = nextOffset;
+          final remain = end - offset;
+          final len = remain > chunkSize ? chunkSize : remain;
+          nextOffset += len;
+          final raf = freeHandles.removeLast();
+          inFlight[offset] = readWithHandle(raf, offset, len);
+        }
+      }
+
+      scheduleMore();
+      while (yieldOffset < end && inFlight.isNotEmpty) {
+        final future = inFlight.remove(yieldOffset);
+        if (future == null) break;
+        final chunk = await future;
+        scheduleMore();
+        if (chunk.isEmpty) break;
+        yield chunk;
+        yieldOffset += chunk.length;
+      }
+    } finally {
+      await Future.wait(
+        handles.map((r) => r.close().catchError((_) {})),
+      );
+    }
   }
 }
